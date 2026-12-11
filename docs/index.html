@@ -3,619 +3,439 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Ach! — Archive Chat History — Unified session manager for Antigravity</title>
+  <title>Ach! v3 — Local-First Multi-CLI AI Session History Manager</title>
+  <meta name="description" content="Ach! (Archive Chat History) v3 — Sub-4ms SQLite WAL + FTS5 search, split-pane fuzzy TUI, multi-CLI adapters, pre-index secret redaction, and local MCP server with zero required dependencies.">
+  <link rel="canonical" href="https://ashraarc.github.io/ach-cli/">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://ashraarc.github.io/ach-cli/">
+  <meta property="og:title" content="Ach! v3 — Archive Chat History">
+  <meta property="og:description" content="Local-first SQLite FTS5 session manager for Antigravity, Claude Code, Codex, Gemini CLI, and Aider.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@400;500&family=DM+Sans:wght@400;500;600&display=swap" rel="stylesheet">
   <style>
     :root {
-      --bg: #090a0f;
-      --surface: #0f1117;
-      --surface-raised: #151821;
-      --border: #1f2430;
-      --border-subtle: #181d28;
-      --border-hover: #2e3547;
-      --text: #e2e8f0;
-      --text-muted: #8b95a5;
-      --text-subtle: #4c5566;
-      --accent: #38bdf8;
-      --accent-dim: rgba(56, 189, 248, 0.08);
-      --accent-border: rgba(56, 189, 248, 0.25);
-      --green: #34d399;
-      --yellow: #fbbf24;
-      --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-      --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --bg: #0e0e0d;
+      --surface: #151513;
+      --ink: #ecebe4;
+      --ink-muted: #9a988e;
+      --ink-faint: #5e5d56;
+      --rule: #282824;
+      --accent: #e05a2b;
+      --ok: #5bb98c;
+      --serif: 'Instrument Serif', Georgia, serif;
+      --sans: 'DM Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+      --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
     }
 
-    *, *::before, *::after {
-      box-sizing: border-box;
-      margin: 0;
-      padding: 0;
-    }
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
     body {
-      background-color: var(--bg);
-      color: var(--text);
-      font-family: var(--font-sans);
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--sans);
+      font-size: 16px;
       line-height: 1.6;
       -webkit-font-smoothing: antialiased;
-      overflow-x: hidden;
     }
 
-    a {
-      color: var(--accent);
-      text-decoration: none;
-      transition: color 0.15s ease;
-    }
-    a:hover {
-      color: #7dd3fc;
-    }
+    a { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--ink-faint); transition: color 180ms cubic-bezier(0.16,1,0.3,1), text-decoration-color 180ms; }
+    a:hover { color: var(--accent); text-decoration-color: var(--accent); }
 
-    .container {
-      max-width: 1040px;
-      margin: 0 auto;
-      padding: 0 24px;
-    }
+    .wrap { max-width: 1080px; margin: 0 auto; padding: 0 clamp(20px, 4vw, 48px); }
 
-    /* Top Nav */
-    nav {
+    /* Header */
+    header {
       display: flex;
-      align-items: center;
+      align-items: baseline;
       justify-content: space-between;
       padding: 24px 0;
-      border-bottom: 1px solid var(--border-subtle);
-    }
-    .brand {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      font-size: 0.95rem;
-      font-weight: 600;
-      letter-spacing: -0.01em;
-      color: #fff;
-    }
-    .brand-tag {
-      font-family: var(--font-mono);
-      font-size: 0.75rem;
-      font-weight: 500;
-      color: var(--text-muted);
-      background: var(--surface-raised);
-      border: 1px solid var(--border);
-      padding: 2px 7px;
-      border-radius: 4px;
-    }
-    .nav-links {
-      display: flex;
-      align-items: center;
+      border-bottom: 1px solid var(--rule);
       gap: 16px;
+      flex-wrap: wrap;
     }
-    .nav-link {
-      font-size: 0.875rem;
-      font-weight: 500;
-      color: var(--text-muted);
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      transition: color 0.15s;
+    .wordmark {
+      font-family: var(--serif);
+      font-size: 1.75rem;
+      letter-spacing: -0.01em;
+      text-decoration: none;
+      color: var(--ink);
     }
-    .nav-link:hover {
-      color: #fff;
-    }
-    .nav-btn {
-      font-size: 0.8125rem;
-      font-weight: 600;
-      color: #fff;
-      background: var(--surface-raised);
-      border: 1px solid var(--border);
-      padding: 6px 14px;
-      border-radius: 6px;
-      transition: all 0.15s ease;
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-    }
-    .nav-btn:hover {
-      background: var(--border);
-      color: #fff;
-    }
-
-    /* Hero Section */
-    .hero {
-      padding: 72px 0 36px;
-      text-align: center;
-    }
-    .hero-badge {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      padding: 4px 12px;
-      font-size: 0.8125rem;
-      font-weight: 500;
+    .wordmark span {
+      font-family: var(--mono);
+      font-size: 0.72rem;
       color: var(--accent);
-      background: var(--accent-dim);
-      border: 1px solid var(--accent-border);
-      border-radius: 9999px;
-      margin-bottom: 24px;
+      margin-left: 8px;
+      vertical-align: middle;
+      letter-spacing: 0.04em;
     }
-    .hero-badge-dot {
-      width: 6px;
-      height: 6px;
-      border-radius: 50%;
-      background: var(--accent);
+    nav { display: flex; gap: 24px; font-family: var(--mono); font-size: 0.8rem; }
+    nav a { text-decoration: none; color: var(--ink-muted); }
+    nav a:hover { color: var(--ink); }
+
+    /* Hero — asymmetric editorial split */
+    .hero {
+      display: grid;
+      grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.9fr);
+      gap: clamp(32px, 5vw, 72px);
+      padding: clamp(48px, 8vw, 96px) 0 clamp(40px, 6vw, 72px);
+      border-bottom: 1px solid var(--rule);
+      align-items: end;
+    }
+    .eyebrow {
+      font-family: var(--mono);
+      font-size: 0.75rem;
+      text-transform: uppercase;
+      letter-spacing: 0.12em;
+      color: var(--accent);
+      margin-bottom: 18px;
     }
     h1 {
-      font-size: 3rem;
-      font-weight: 700;
-      line-height: 1.15;
-      letter-spacing: -0.035em;
-      color: #fff;
-      max-width: 820px;
-      margin: 0 auto 20px;
+      font-family: var(--serif);
+      font-weight: 400;
+      font-size: clamp(2.8rem, 6.2vw, 4.9rem);
+      line-height: 1.02;
+      letter-spacing: -0.02em;
+      color: var(--ink);
     }
-    .lead {
-      font-size: 1.125rem;
-      color: var(--text-muted);
-      max-width: 620px;
-      margin: 0 auto 36px;
-      line-height: 1.6;
+    h1 em { font-style: italic; color: var(--ink-muted); }
+    .hero-side p {
+      color: var(--ink-muted);
+      font-size: 1.02rem;
+      max-width: 44ch;
+      margin-bottom: 24px;
     }
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      border-top: 1px solid var(--rule);
+      padding-top: 16px;
+      gap: 12px;
+    }
+    .metric-val { font-family: var(--mono); font-size: 1.15rem; color: var(--ink); }
+    .metric-lbl { font-family: var(--mono); font-size: 0.7rem; color: var(--ink-faint); text-transform: uppercase; letter-spacing: 0.06em; }
 
-    /* Quick Install Bar */
-    .install-box {
-      max-width: 680px;
-      margin: 0 auto;
+    /* Install bar */
+    .install-section {
+      padding: 36px 0;
+      border-bottom: 1px solid var(--rule);
+      display: grid;
+      grid-template-columns: 200px minmax(0, 1fr);
+      gap: 24px;
+      align-items: start;
     }
-    .install-tabs {
-      display: inline-flex;
-      gap: 4px;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-bottom: none;
-      border-radius: 8px 8px 0 0;
-      padding: 4px;
-    }
-    .install-tab {
-      font-family: var(--font-sans);
+    .section-label {
+      font-family: var(--mono);
       font-size: 0.75rem;
-      font-weight: 500;
-      color: var(--text-muted);
-      background: transparent;
+      text-transform: uppercase;
+      letter-spacing: 0.1em;
+      color: var(--ink-faint);
+      padding-top: 6px;
+    }
+    .tabs { display: flex; gap: 16px; margin-bottom: 12px; flex-wrap: wrap; }
+    .tab {
+      background: none;
       border: none;
-      padding: 5px 12px;
-      border-radius: 5px;
+      font-family: var(--mono);
+      font-size: 0.78rem;
+      color: var(--ink-faint);
       cursor: pointer;
-      transition: all 0.15s ease;
+      padding: 2px 0;
+      border-bottom: 1px solid transparent;
+      transition: color 150ms, border-color 150ms;
     }
-    .install-tab:hover {
-      color: #fff;
-    }
-    .install-tab.active {
-      color: #fff;
-      background: var(--surface-raised);
-    }
-    .install-bar {
+    .tab:hover { color: var(--ink); }
+    .tab.active { color: var(--ink); border-bottom-color: var(--accent); }
+    .cmd-box {
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 12px;
       background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 6px 6px 6px 14px;
+      border: 1px solid var(--rule);
+      padding: 12px 14px;
+      font-family: var(--mono);
+      font-size: 0.84rem;
     }
-    .install-code {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      font-family: var(--font-mono);
-      font-size: 0.8125rem;
-      color: #cbd5e1;
-      overflow-x: auto;
-      white-space: nowrap;
-    }
-    .prompt-char {
-      color: var(--text-subtle);
-      user-select: none;
-    }
+    .cmd-box code { overflow-x: auto; white-space: nowrap; color: var(--ink); }
     .copy-btn {
-      font-family: var(--font-sans);
-      font-size: 0.75rem;
-      font-weight: 600;
-      color: var(--text-muted);
-      background: var(--surface-raised);
-      border: 1px solid var(--border);
-      padding: 6px 12px;
-      border-radius: 5px;
+      background: transparent;
+      color: var(--ink-muted);
+      border: 1px solid var(--rule);
+      padding: 4px 10px;
+      font-family: var(--mono);
+      font-size: 0.72rem;
       cursor: pointer;
-      transition: all 0.15s ease;
-      white-space: nowrap;
-      margin-left: 12px;
+      flex-shrink: 0;
+      transition: color 150ms, border-color 150ms;
     }
-    .copy-btn:hover {
-      background: var(--border);
-      color: #fff;
-    }
+    .copy-btn:hover { color: var(--ink); border-color: var(--ink-muted); }
 
-    /* Terminal Mockup */
-    .terminal-wrap {
-      max-width: 860px;
-      margin: 48px auto 80px;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      overflow: hidden;
-      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.4);
+    /* Split-pane TUI specimen */
+    .specimen {
+      padding: clamp(40px, 6vw, 72px) 0;
+      border-bottom: 1px solid var(--rule);
     }
-    .terminal-header {
+    .specimen-head {
       display: flex;
-      align-items: center;
-      padding: 10px 14px;
-      background: #0b0d13;
-      border-bottom: 1px solid var(--border-subtle);
+      justify-content: space-between;
+      align-items: baseline;
+      margin-bottom: 20px;
+      flex-wrap: wrap;
+      gap: 12px;
     }
-    .terminal-dots {
-      display: flex;
-      gap: 6px;
+    .specimen-head h2 {
+      font-family: var(--serif);
+      font-weight: 400;
+      font-size: clamp(1.7rem, 3vw, 2.3rem);
     }
-    .t-dot {
-      width: 10px;
-      height: 10px;
-      border-radius: 50%;
-      background: #252b38;
-    }
-    .terminal-title {
-      margin-left: 12px;
-      font-family: var(--font-mono);
-      font-size: 0.75rem;
-      color: var(--text-subtle);
-    }
-    .terminal-content {
-      padding: 18px 20px;
-      font-family: var(--font-mono);
-      font-size: 0.8125rem;
-      line-height: 1.65;
-      color: #cbd5e1;
-      overflow-x: auto;
-      white-space: pre;
-    }
-    .c-dim { color: var(--text-subtle); }
-    .c-accent { color: var(--accent); }
-    .c-green { color: var(--green); }
-    .c-yellow { color: var(--yellow); }
-    .c-muted { color: var(--text-muted); }
-    .c-bold { font-weight: 600; color: #fff; }
-
-    /* Performance / Metrics Band */
-    .metrics-band {
-      display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 16px;
-      margin-bottom: 80px;
-    }
-    .metric-card {
+    .specimen-head span { font-family: var(--mono); font-size: 0.75rem; color: var(--ink-faint); }
+    .tui-frame {
       background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 20px 24px;
-    }
-    .metric-num {
-      font-family: var(--font-mono);
-      font-size: 1.75rem;
-      font-weight: 600;
-      color: #fff;
-      letter-spacing: -0.03em;
-      margin-bottom: 4px;
-    }
-    .metric-num span {
-      color: var(--accent);
-    }
-    .metric-label {
-      font-size: 0.875rem;
-      color: var(--text-muted);
-    }
-
-    /* Features Grid */
-    .section-title {
-      font-size: 1.5rem;
-      font-weight: 700;
-      letter-spacing: -0.02em;
-      color: #fff;
-      margin-bottom: 8px;
-    }
-    .section-desc {
-      color: var(--text-muted);
-      font-size: 0.95rem;
-      margin-bottom: 32px;
-    }
-    .grid {
-      display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 16px;
-      margin-bottom: 80px;
-    }
-    .card {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 22px;
-      transition: border-color 0.15s ease;
-    }
-    .card:hover {
-      border-color: var(--border-hover);
-    }
-    .card h3 {
-      font-size: 0.95rem;
-      font-weight: 600;
-      color: #fff;
-      margin-bottom: 8px;
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    }
-    .card p {
-      font-size: 0.875rem;
-      color: var(--text-muted);
+      border: 1px solid var(--rule);
+      font-family: var(--mono);
+      font-size: 0.78rem;
       line-height: 1.55;
     }
-    .card code {
-      font-family: var(--font-mono);
-      font-size: 0.8125rem;
-      background: var(--surface-raised);
-      border: 1px solid var(--border);
-      color: #cbd5e1;
-      padding: 1px 5px;
-      border-radius: 4px;
-    }
-
-    /* CLI Examples / Usage */
-    .usage-section {
-      margin-bottom: 80px;
-    }
-    .code-tabs {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      overflow: hidden;
-    }
-    .tab-bar {
+    .tui-bar {
       display: flex;
-      border-bottom: 1px solid var(--border);
-      background: #0b0d13;
-      padding: 0 12px;
-    }
-    .tab-btn {
-      padding: 10px 14px;
-      font-size: 0.8125rem;
-      font-weight: 500;
-      color: var(--text-muted);
-      border-bottom: 2px solid transparent;
-      cursor: pointer;
-    }
-    .tab-btn.active {
-      color: #fff;
-      border-bottom-color: var(--accent);
-    }
-    .tab-content {
-      padding: 20px;
-      font-family: var(--font-mono);
-      font-size: 0.8125rem;
-      line-height: 1.7;
-      color: #cbd5e1;
-      overflow-x: auto;
-      white-space: pre;
-    }
-
-    /* Footer */
-    footer {
-      border-top: 1px solid var(--border-subtle);
-      padding: 36px 0;
-      display: flex;
-      align-items: center;
       justify-content: space-between;
-      font-size: 0.8125rem;
-      color: var(--text-muted);
+      padding: 8px 14px;
+      border-bottom: 1px solid var(--rule);
+      color: var(--ink-muted);
     }
-    footer a {
-      color: var(--text-muted);
+    .tui-bar strong { color: var(--ink); font-weight: 500; }
+    .tui-panes {
+      display: grid;
+      grid-template-columns: 1fr 1.1fr;
     }
-    footer a:hover {
-      color: #fff;
+    .tui-left { padding: 14px; border-right: 1px solid var(--rule); }
+    .tui-right { padding: 14px; color: var(--ink-muted); }
+    .tui-row { padding: 3px 6px; display: flex; justify-content: space-between; gap: 10px; }
+    .tui-row.sel { background: #22211e; color: var(--ink); border-left: 2px solid var(--accent); }
+    .tui-tag { color: var(--ink-faint); font-size: 0.72rem; }
+    .redact { color: var(--accent); }
+    .ok { color: var(--ok); }
+
+    /* Editorial feature ledger (no 3-column card grid) */
+    .ledger {
+      padding: clamp(40px, 6vw, 72px) 0;
+      border-bottom: 1px solid var(--rule);
+      display: grid;
+      grid-template-columns: 200px minmax(0, 1fr);
+      gap: 24px;
     }
-    .footer-links {
-      display: flex;
+    .ledger-list { border-top: 1px solid var(--rule); }
+    .ledger-item {
+      display: grid;
+      grid-template-columns: 220px minmax(0, 1fr);
       gap: 20px;
+      padding: 18px 0;
+      border-bottom: 1px solid var(--rule);
+    }
+    .ledger-item h3 {
+      font-family: var(--sans);
+      font-size: 0.95rem;
+      font-weight: 600;
+      color: var(--ink);
+    }
+    .ledger-item p { color: var(--ink-muted); font-size: 0.94rem; max-width: 58ch; }
+
+    /* CLI reference table */
+    .cli-ref {
+      padding: clamp(40px, 6vw, 72px) 0;
+      border-bottom: 1px solid var(--rule);
+      display: grid;
+      grid-template-columns: 200px minmax(0, 1fr);
+      gap: 24px;
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+    th {
+      text-align: left;
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--ink-faint);
+      padding: 0 12px 10px 0;
+      border-bottom: 1px solid var(--rule);
+    }
+    td {
+      padding: 10px 12px 10px 0;
+      border-bottom: 1px solid var(--rule);
+      vertical-align: top;
+      color: var(--ink-muted);
+    }
+    td:first-child { font-family: var(--mono); color: var(--ink); white-space: nowrap; }
+
+    footer {
+      padding: 32px 0 48px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-family: var(--mono);
+      font-size: 0.76rem;
+      color: var(--ink-faint);
+      flex-wrap: wrap;
+      gap: 12px;
     }
 
-    @media (max-width: 840px) {
-      h1 { font-size: 2.25rem; }
-      .metrics-band, .grid { grid-template-columns: 1fr; }
-      footer { flex-direction: column; gap: 16px; text-align: center; }
+    @media (max-width: 820px) {
+      .hero, .install-section, .ledger, .cli-ref, .tui-panes, .ledger-item {
+        grid-template-columns: 1fr;
+      }
+      .tui-left { border-right: none; border-bottom: 1px solid var(--rule); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      * { transition: none !important; }
     }
   </style>
 </head>
 <body>
-  <div class="container">
-    <nav>
-      <div class="brand">
-        <span>Ach!</span>
-        <span class="brand-tag">v2.2.1</span>
-      </div>
-      <div class="nav-links">
-        <a href="https://github.com/AshraArc/ach-cli" target="_blank" class="nav-link">GitHub</a>
-        <a href="https://github.com/AshraArc/ach-cli/releases" target="_blank" class="nav-btn">Releases</a>
-      </div>
-    </nav>
-
-    <header class="hero">
-      <div class="hero-badge">
-        <span class="hero-badge-dot"></span>
-        Ach! · CLI &amp; In-Chat Plugin for Antigravity
-      </div>
-      <h1>Archive Chat History — Unified session manager for Antigravity.</h1>
-      <p class="lead">Query full conversation histories in milliseconds with SQLite FTS5. One keystroke to resume, batch prune dead sessions, or recall in-chat.</p>
-      
-      <div class="install-box">
-        <div class="install-tabs" role="tablist" aria-label="Install method">
-          <button class="install-tab active" role="tab" aria-selected="true" onclick="setInstallTab('unix', this)">macOS / Linux / BSD</button>
-          <button class="install-tab" role="tab" aria-selected="false" onclick="setInstallTab('windows', this)">Windows (PowerShell)</button>
-          <button class="install-tab" role="tab" aria-selected="false" onclick="setInstallTab('python', this)">uv / pipx</button>
-        </div>
-        <div class="install-bar">
-          <div class="install-code">
-            <span class="prompt-char" id="installPrompt">$</span>
-            <span id="installCmd">curl -fsSL https://raw.githubusercontent.com/AshraArc/ach-cli/main/get.sh | sh</span>
-          </div>
-          <button class="copy-btn" onclick="copyInstall()">Copy</button>
-        </div>
-      </div>
+  <div class="wrap">
+    <header>
+      <a class="wordmark" href="./">Ach!<span>v3.0.0</span></a>
+      <nav>
+        <a href="#install">Install</a>
+        <a href="#capabilities">Capabilities</a>
+        <a href="#commands">CLI</a>
+        <a href="https://github.com/AshraArc/ach-cli">GitHub</a>
+      </nav>
     </header>
 
-    <!-- Terminal Mockup -->
-    <div class="terminal-wrap">
-      <div class="terminal-header">
-        <div class="terminal-dots">
-          <span class="t-dot"></span>
-          <span class="t-dot"></span>
-          <span class="t-dot"></span>
-        </div>
-        <span class="terminal-title">ach (interactive session manager &amp; fts5 search)</span>
+    <section class="hero">
+      <div>
+        <div class="eyebrow">Archive Chat History · Local-First</div>
+        <h1>Every AI session,<br>searchable in <em>4&nbsp;ms</em>.</h1>
       </div>
-      <div class="terminal-content"><span class="c-dim">$</span> ach
-<span class="c-bold">Ach! v2.2.1</span>
-<span class="c-dim">──────────────────────────────────────────────</span>
-<span class="c-muted">42 conversations indexed · FTS5 ready</span>
-
-<span class="c-accent">[1]</span>  <span class="c-yellow">Today 18:24</span>   <span class="c-bold">Investigate FTS5 full-text recall benchmark</span>  <span class="c-dim">(active)</span>
-<span class="c-accent">[2]</span>  <span class="c-yellow">Today 15:10</span>   Build sqlite wal query pipeline &amp; flock mutex
-<span class="c-accent">[3]</span>  <span class="c-yellow">Yesterday</span>     Add multi-workspace transcript sync
-
-<span class="c-green">Resume:</span> Press <span class="c-accent">[1-3]</span> to resume immediately | <span class="c-muted">[/]</span> search | <span class="c-muted">[d 1,2]</span> batch delete | <span class="c-muted">[q]</span> quit: _</div>
-    </div>
-
-    <!-- Metrics Band -->
-    <div class="metrics-band">
-      <div class="metric-card">
-        <div class="metric-num">&lt; 4<span>ms</span></div>
-        <div class="metric-label">Full-text query latency across full transcripts using SQLite FTS5.</div>
-      </div>
-      <div class="metric-card">
-        <div class="metric-num">1-<span>Key</span></div>
-        <div class="metric-label">Instant session resume without copying 36-character UUIDs.</div>
-      </div>
-      <div class="metric-card">
-        <div class="metric-num">0 <span>Token</span></div>
-        <div class="metric-label">In-chat fast-path table streaming with zero LLM generation delay.</div>
-      </div>
-    </div>
-
-    <!-- Key Features -->
-    <div>
-      <h2 class="section-title">Engineered for developer flow</h2>
-      <p class="section-desc">Clean primitives that eliminate friction when jumping between tasks and agents.</p>
-      
-      <div class="grid">
-        <div class="card">
-          <h3>SQLite WAL + FTS5</h3>
-          <p>Full-text indexed search queries transcript text and user prompts across past sessions in sub-millisecond time.</p>
-        </div>
-        <div class="card">
-          <h3>Interactive &amp; Headless</h3>
-          <p>Use <code>ach -l</code> for instant scripted output, or <code>ach</code> for an interactive keyboard-driven manager.</p>
-        </div>
-        <div class="card">
-          <h3>Batch Operations</h3>
-          <p>Delete ephemeral or test sessions in bulk using comma or range syntax like <code>d 1,3,4</code> or <code>d 1-5</code>.</p>
-        </div>
-        <div class="card">
-          <h3>Multi-Workspace Sync</h3>
-          <p>Automatically maps, tags, and transplants conversations across distinct directories without breaking history.</p>
-        </div>
-        <div class="card">
-          <h3>Clean Markdown Export</h3>
-          <p>Dump structured conversation transcripts into human-readable Markdown notes in <code>exported_chats/</code>.</p>
-        </div>
-        <div class="card">
-          <h3>Concurrency Safety</h3>
-          <p>POSIX kernel advisory locking (<code>history.lock</code>) guarantees safe simultaneous access across terminal tabs.</p>
+      <div class="hero-side">
+        <p>A zero-dependency SQLite WAL + FTS5 session manager for Antigravity, Claude Code, Codex, Gemini CLI, and Aider—with pre-index secret redaction, multi-profile isolation, and a split-pane fuzzy TUI.</p>
+        <div class="metrics">
+          <div><div class="metric-val">5 CLIs</div><div class="metric-lbl">Adapters</div></div>
+          <div><div class="metric-val">0 deps</div><div class="metric-lbl">Core Install</div></div>
+          <div><div class="metric-val">65/65</div><div class="metric-lbl">Tests Passing</div></div>
         </div>
       </div>
-    </div>
+    </section>
 
-    <!-- Usage Section -->
-    <div class="usage-section">
-      <h2 class="section-title">CLI Quick Reference</h2>
-      <p class="section-desc">Shortcuts and flags for everyday terminal use.</p>
-      
-      <div class="code-tabs">
-        <div class="tab-bar">
-          <div class="tab-btn active">Terminal Commands</div>
+    <section class="install-section" id="install">
+      <div class="section-label">Install</div>
+      <div>
+        <div class="tabs" role="tablist">
+          <button class="tab active" data-cmd="curl -fsSL https://raw.githubusercontent.com/AshraArc/ach-cli/main/get.sh | sh">macOS / Linux</button>
+          <button class="tab" data-cmd="irm https://raw.githubusercontent.com/AshraArc/ach-cli/main/get.ps1 | iex">Windows</button>
+          <button class="tab" data-cmd="uv tool install git+https://github.com/AshraArc/ach-cli.git">uv / pipx</button>
+          <button class="tab" data-cmd="agy plugin install https://github.com/AshraArc/ach-cli">Antigravity Plugin</button>
         </div>
-        <div class="tab-content"><span class="c-dim"># Interactive TUI &amp; quick table dump</span>
-ach                  <span class="c-dim"># Launch interactive selector, search &amp; manager</span>
-ach -l               <span class="c-dim"># View 15 most recent sessions</span>
-ach --all            <span class="c-dim"># Show entire history archive</span>
-ach --days 7         <span class="c-dim"># Filter sessions from past 7 days</span>
-ach -s "query"       <span class="c-dim"># FTS5 search across titles and transcripts</span>
-
-<span class="c-dim"># Batch actions &amp; workspace transplant</span>
-ach rm 1-3           <span class="c-dim"># Batch delete sessions 1 through 3</span>
-ach -x all           <span class="c-dim"># Export all sessions to Markdown notes</span>
-ach mv 2 ~/dir       <span class="c-dim"># Move session 2 workspace to ~/dir</span></div>
+        <div class="cmd-box">
+          <code id="install-cmd">curl -fsSL https://raw.githubusercontent.com/AshraArc/ach-cli/main/get.sh | sh</code>
+          <button class="copy-btn" id="copy-btn">Copy</button>
+        </div>
       </div>
-    </div>
+    </section>
+
+    <section class="specimen">
+      <div class="specimen-head">
+        <h2>Split-pane fuzzy TUI, out of the box.</h2>
+        <span>ach &nbsp;·&nbsp; ACH_TUI=classic to opt out</span>
+      </div>
+      <div class="tui-frame">
+        <div class="tui-bar">
+          <div><strong>ach</strong> &gt; sqlite wal</div>
+          <div>3 / 142 sessions &nbsp;·&nbsp; profile: default</div>
+        </div>
+        <div class="tui-panes">
+          <div class="tui-left">
+            <div class="tui-row sel"><span>▸ Build SQLite WAL + FTS5 pipeline</span><span class="tui-tag">antigravity</span></div>
+            <div class="tui-row"><span>&nbsp; Debug concurrent lockfile contention</span><span class="tui-tag">claude-code</span></div>
+            <div class="tui-row"><span>&nbsp; Migrate session schema v2 -&gt; v3</span><span class="tui-tag">codex</span></div>
+          </div>
+          <div class="tui-right">
+            <div><span class="ok">●</span> 2026-11-27 · workspace: ~/projects/ach-cli</div>
+            <div style="margin-top:8px;">User: Check why WAL checkpoints stall under load.</div>
+            <div>Assistant: Configured <code style="color:var(--ink)">PRAGMA journal_mode=WAL</code> with advisory <code style="color:var(--ink)">FileLock</code>.</div>
+            <div style="margin-top:6px;">Token: <span class="redact">[REDACTED:API_KEY]</span></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="ledger" id="capabilities">
+      <div class="section-label">Capabilities</div>
+      <div class="ledger-list">
+        <div class="ledger-item">
+          <h3>Multi-CLI Adapters</h3>
+          <p>Ingest transcripts from Antigravity, Claude Code, Codex, Gemini CLI, and Aider into one normalized FTS5 index with <code>ach sync --cli all</code>.</p>
+        </div>
+        <div class="ledger-item">
+          <h3>Guaranteed Tombstone Purging</h3>
+          <p>Permanent <code>deleted_sessions</code> tombstone registry and immediate <code>PRAGMA wal_checkpoint(TRUNCATE)</code> ensure deleted chats stay deleted--even if background watchers or running AI daemons write to transcript logs.</p>
+        </div>
+        <div class="ledger-item">
+          <h3>Pre-Index Secret Redaction</h3>
+          <p>3-stage pipeline (PEM blocks, token prefixes, gated Shannon entropy) strips credentials before anything touches FTS5 or MCP output.</p>
+        </div>
+        <div class="ledger-item">
+          <h3>Multi-Profile Isolation</h3>
+          <p>Separate per-account SQLite databases via <code>profiles.toml</code>, scoped queries with <code>--profile</code>, and optional fail-closed SQLCipher encryption.</p>
+        </div>
+        <div class="ledger-item">
+          <h3>Local MCP Server &amp; Watcher</h3>
+          <p>Serve redacted single-profile session recall over localhost-only JSON-RPC 2.0 (<code>ach mcp</code>) and index live transcripts in the background (<code>ach watch start</code>).</p>
+        </div>
+        <div class="ledger-item">
+          <h3>Zero-Token In-Chat Recall</h3>
+          <p>Use <code>/history</code>, <code>/find</code>, and <code>/recall</code> inside Antigravity to stream pre-formatted tables with zero LLM generation latency.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="cli-ref" id="commands">
+      <div class="section-label">CLI Reference</div>
+      <table>
+        <thead>
+          <tr><th>Command</th><th>Purpose</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>ach</td><td>Launch split-pane fuzzy TUI with live redacted preview</td></tr>
+          <tr><td>ach -l / ach -a</td><td>List recent 15 sessions or full uncapped history</td></tr>
+          <tr><td>ach -s "&lt;query&gt;"</td><td>Full-text FTS5 search across titles and transcripts</td></tr>
+          <tr><td>ach sync --cli all</td><td>Ingest sessions from all detected AI CLIs (or <code>--remote</code> for HLC delta)</td></tr>
+          <tr><td>ach init / doctor</td><td>Bootstrap config &amp; run DB, schema, and permission diagnostics</td></tr>
+          <tr><td>ach backup / reindex</td><td>Create consistent SQLite backup or rebuild FTS5 index</td></tr>
+          <tr><td>ach prune --older-than 90d</td><td>Prune stale sessions safely (supports <code>--dry-run</code>)</td></tr>
+          <tr><td>ach stats [--json]</td><td>Session counts, DB footprint, and per-CLI breakdown</td></tr>
+          <tr><td>ach mv &lt;id&gt; [dir]</td><td>Transplant a session or notebook group to another workspace</td></tr>
+          <tr><td>ach -x &lt;id|all&gt;</td><td>Export clean Markdown transcripts to <code>.agents/exported_chats/</code></td></tr>
+          <tr><td>ach watch start|stop|status</td><td>Manage background transcript indexer daemon</td></tr>
+          <tr><td>ach mcp --profile &lt;id&gt;</td><td>Start local single-profile MCP server</td></tr>
+          <tr><td>ach completions &lt;shell&gt;</td><td>Emit completions for <code>bash</code>, <code>zsh</code>, <code>fish</code>, or <code>pwsh</code></td></tr>
+        </tbody>
+      </table>
+    </section>
 
     <footer>
-      <div>Released under the MIT License • Created by <a href="https://github.com/AshraArc" target="_blank">AshraArc</a></div>
-      <div class="footer-links">
-        <a href="https://github.com/AshraArc/ach-cli" target="_blank">GitHub</a>
-        <a href="https://github.com/AshraArc/ach-cli/issues" target="_blank">Issues</a>
-        <a href="https://github.com/AshraArc/ach-cli/releases" target="_blank">Releases</a>
-      </div>
+      <div>MIT License © AshraArc</div>
+      <div><a href="https://github.com/AshraArc/ach-cli">Repository</a> · <a href="https://github.com/AshraArc/ach-cli/releases">Releases</a></div>
     </footer>
   </div>
 
   <script>
-    const INSTALL_CMDS = {
-      unix: {
-        prompt: '$',
-        cmd: 'curl -fsSL https://raw.githubusercontent.com/AshraArc/ach-cli/main/get.sh | sh'
-      },
-      windows: {
-        prompt: '>',
-        cmd: 'irm https://raw.githubusercontent.com/AshraArc/ach-cli/main/get.ps1 | iex'
-      },
-      python: {
-        prompt: '$',
-        cmd: 'uv tool install git+https://github.com/AshraArc/ach-cli.git'
-      }
-    };
-
-    function setInstallTab(key, el) {
-      const entry = INSTALL_CMDS[key];
-      if (!entry) return;
-      document.getElementById('installPrompt').innerText = entry.prompt;
-      document.getElementById('installCmd').innerText = entry.cmd;
-      document.querySelectorAll('.install-tab').forEach(btn => {
-        btn.classList.remove('active');
-        btn.setAttribute('aria-selected', 'false');
+    const cmdEl = document.getElementById('install-cmd');
+    const copyBtn = document.getElementById('copy-btn');
+    document.querySelector('.tabs').addEventListener('click', (e) => {
+      const btn = e.target.closest('.tab');
+      if (!btn) return;
+      document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+      btn.classList.add('active');
+      cmdEl.textContent = btn.dataset.cmd;
+    });
+    copyBtn.addEventListener('click', () => {
+      navigator.clipboard?.writeText(cmdEl.textContent).then(() => {
+        copyBtn.textContent = 'Copied';
+        setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1400);
       });
-      el.classList.add('active');
-      el.setAttribute('aria-selected', 'true');
-    }
-
-    function copyInstall() {
-      const text = document.getElementById('installCmd').innerText;
-      navigator.clipboard.writeText(text).then(() => {
-        const btn = document.querySelector('.copy-btn');
-        btn.innerText = 'Copied';
-        btn.style.color = '#34d399';
-        btn.style.borderColor = '#34d399';
-        setTimeout(() => {
-          btn.innerText = 'Copy';
-          btn.style.color = '';
-          btn.style.borderColor = '';
-        }, 2000);
-      });
-    }
+    });
   </script>
 </body>
 </html>

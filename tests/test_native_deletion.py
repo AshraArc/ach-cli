@@ -130,8 +130,11 @@ class TestNativeDeletion(unittest.TestCase):
 
         brain_link = os.path.join(self.brain_dir, cid)
         conv_link = os.path.join(self.conv_dir, f"{cid}.db")
-        os.symlink(outside_target_dir, brain_link)
-        os.symlink(outside_conv_file, conv_link)
+        try:
+            os.symlink(outside_target_dir, brain_link)
+            os.symlink(outside_conv_file, conv_link)
+        except OSError as e:
+            self.skipTest(f"Symlinks not permitted on this environment: {e}")
 
         report = ach.purge_chats_from_all_storage(
             [cid],
@@ -235,7 +238,7 @@ class TestNativeDeletion(unittest.TestCase):
                 os.environ.pop("AGY_CONVERSATION_ID", None)
 
     def test_permission_error_reported_as_warning_without_crashing(self):
-        if os.geteuid() == 0:
+        if getattr(os, "geteuid", lambda: -1)() == 0:
             self.skipTest("Running as root; chmod read-only does not block deletion")
         cid = "perm-err-001"
         self._create_mock_session(cid, "Locked Chat")

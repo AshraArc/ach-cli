@@ -11,7 +11,7 @@ $FallbackRepo = "https://github.com/AshraArc/-antigravity-chat-manager.git"
 $LocalAppData = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { Join-Path $HOME ".local\share" }
 $InstallBase = Join-Path $LocalAppData "ach"
 $BinDir = Join-Path $InstallBase "bin"
-$ConfigDir = Join-Path $HOME ".gemini\antigravity-cli\plugin_data\sessionlist"
+$ConfigDir = Join-Path $HOME ".gemini\antigravity-cli\plugin_data\ach"
 $ConfigFile = Join-Path $ConfigDir "config.json"
 
 function Resolve-Python3 {

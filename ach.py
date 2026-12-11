@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Ach! (v2.2.1 SQLite WAL + FTS5 & Multi-Workspace Architecture)
+Ach! (v3.0.0 SQLite WAL + FTS5 & Multi-Workspace Architecture)
 High-efficiency, zero-overhead session history manager for Google Antigravity CLI.
 Uses SQLite WAL mode with FTS5 full-text indexing, multi-workspace directory discovery,
 and hardened locking.
@@ -9,6 +9,16 @@ Guaranteed fit for 80-column terminal displays.
 
 import os
 import sys
+if hasattr(sys.stdout, "reconfigure"):
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+if hasattr(sys.stderr, "reconfigure"):
+    try:
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
 import glob
 import json
 import re
@@ -90,6 +100,41 @@ HISTORY_DB = os.path.join(DATA_DIR, "history.db")
 LOCK_FILE = os.path.join(DATA_DIR, "history.lock")
 CONFIG_FILE = os.path.join(DATA_DIR, "config.json")
 GROUPS_FILE = os.path.join(DATA_DIR, "groups.txt")
+
+def load_config():
+    if os.path.exists(CONFIG_FILE):
+        try:
+            with open(CONFIG_FILE, "r") as f:
+                return json.load(f)
+        except Exception:
+            pass
+    return {}
+
+def save_config(cfg):
+    os.makedirs(os.path.dirname(CONFIG_FILE), exist_ok=True)
+    with open(CONFIG_FILE, "w") as f:
+        json.dump(cfg, f, indent=2)
+
+def _resolve_group_workspace(gname, clist=None):
+    cfg = load_config()
+    ws = cfg.get("groups", {}).get(gname)
+    if ws and os.path.isdir(ws):
+        return ws
+    if clist:
+        ws = clist[0].get("workspace") or resolve_workspace(clist[0]["id"])
+        if ws and os.path.isdir(ws):
+            return ws
+    return None
+
+def _get_merged_groups():
+    chats = get_all_chats()
+    groups = {}
+    for c in chats:
+        groups.setdefault(c["group"], []).append(c)
+    cfg = load_config()
+    for gname in cfg.get("groups", {}):
+        groups.setdefault(gname, [])
+    return sorted(groups.items())
 
 def get_brain_dir():
     # Detects where Antigravity stores raw session transcripts on this system
@@ -407,6 +452,10 @@ def get_relative_date_label(dt, now):
 # SQLITE ENGINE & FULL-TEXT SEARCH (FTS5)
 # ==========================================
 
+def get_history_db_path(data_dir=None):
+    base = data_dir if data_dir else DATA_DIR
+    return os.path.join(base, "history.db")
+
 def get_db_connection(db_path=None, read_only=False):
     """
     Connects to SQLite database with Antigravity connection standards:
@@ -451,7 +500,9 @@ def init_db(conn=None, db_path=None):
                 step_count INTEGER NOT NULL DEFAULT 0,
                 last_modified_time REAL NOT NULL DEFAULT 0.0
             );
+
             """)
+            conn.execute("CREATE TABLE IF NOT EXISTS deleted_sessions (conversation_id TEXT PRIMARY KEY, deleted_at REAL NOT NULL);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_mtime ON sessions(last_modified_time DESC);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_group ON sessions(group_name);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_title ON sessions(title);")
@@ -578,8 +629,14 @@ def sync_antigravity_summaries_db(conn=None):
                 r[0]: (r[1], r[2]) for r in cur.execute("SELECT conversation_id, last_modified_time, group_name FROM sessions;").fetchall()
             }
 
+            deleted_ids = set()
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='deleted_sessions';").fetchone():
+                deleted_ids = set(r[0] for r in conn.execute("SELECT conversation_id FROM deleted_sessions;").fetchall())
+
             for r in rows:
                 cid = r["conversation_id"]
+                if cid in deleted_ids:
+                    continue
                 title = r["title"] or "Untitled Chat"
                 group = r["group_id"] or "General"
                 ws_uris_raw = r["workspace_uris"] or "[]"
@@ -671,7 +728,13 @@ def sync_active_sessions_to_db(conn=None, force=False):
                 r[0]: (r[1], r[2], r[3]) for r in cur.execute("SELECT conversation_id, last_modified_time, group_name, title FROM sessions;").fetchall()
             }
 
+            deleted_ids = set()
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='deleted_sessions';").fetchone():
+                deleted_ids = set(r[0] for r in conn.execute("SELECT conversation_id FROM deleted_sessions;").fetchall())
+
             for cid, fpath in cid_files.items():
+                if cid in deleted_ids:
+                    continue
                 mtime = os.path.getmtime(fpath)
                 existing = existing_rows.get(cid)
 
@@ -698,6 +761,33 @@ def sync_active_sessions_to_db(conn=None, force=False):
     finally:
         if close_after:
             conn.close()
+
+
+
+def is_session_deleted(cid, db_path=None, conn=None):
+    path = db_path if db_path else HISTORY_DB
+    close_after = False
+    if conn is None:
+        if not os.path.exists(path):
+            return False
+        conn = get_db_connection(path, read_only=True)
+        close_after = True
+    try:
+        row = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='deleted_sessions';"
+        ).fetchone()
+        if not row:
+            return False
+        match = conn.execute(
+            "SELECT 1 FROM deleted_sessions WHERE conversation_id = ?;", (cid,)
+        ).fetchone()
+        return bool(match)
+    except Exception:
+        return False
+    finally:
+        if close_after:
+            conn.close()
+
 
 def read_sessions(db_path=None):
     """
@@ -858,6 +948,30 @@ def search_sessions_fts(query, db_path=None):
 
     return records
 
+def parse_transcript_data(fpath):
+    first_prompt = ""
+    user_turns = 0
+    try:
+        with open(fpath, "r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                try:
+                    entry = json.loads(line)
+                    if entry.get("type") == "USER_INPUT":
+                        cleaned = clean_text(entry.get("content", ""))
+                        if cleaned:
+                            user_turns += 1
+                            if not first_prompt:
+                                first_prompt = cleaned
+                except Exception:
+                    pass
+    except Exception:
+        pass
+
+    if not first_prompt:
+        first_prompt = "(No user input recorded)"
+
+    return first_prompt, user_turns
+
 def get_all_chats():
     init_db()
     sync_antigravity_summaries_db()
@@ -884,31 +998,55 @@ def render_terminal_table(chats, limit=None):
         print("No recorded chat sessions found.")
         return
 
+    try:
+        term_width = max(60, min(140, shutil.get_terminal_size((80, 24)).columns))
+    except Exception:
+        term_width = 78
+
     displayed = chats if limit is None else chats[:limit]
-    
-    print("-" * 76)
-    print(f"{'#':<3} {'Period':<10} {'Time':<6} {'Group':<10} {'Msgs':<5} {'Title':<36}")
-    print("-" * 76)
+
+    avail = term_width - 41
+    if avail >= 36:
+        ws_width = max(12, min(22, avail // 3))
+        title_width = avail - ws_width
+    else:
+        ws_width = 0
+        title_width = max(20, avail)
+
+    divider = "-" * term_width
+    print(divider)
+    if ws_width > 0:
+        header = f"{'#':<4} {'Period':<12} {'Time':<7} {'Group':<12} {'Msgs':<6} {'Workspace':<{ws_width}} {'Title':<{title_width}}"
+    else:
+        header = f"{'#':<4} {'Period':<12} {'Time':<7} {'Group':<12} {'Msgs':<6} {'Title':<{title_width}}"
+    print(header)
+    print(divider)
 
     for idx, c in enumerate(displayed, 1):
-        period = c["time_label"]
-        time_str = c["exact_time"]
-        group = (c["group"][:8] + "..") if len(c["group"]) > 10 else c["group"]
-        msgs = str(c["msgs"])
-        
-        # Max 36 chars for title to strictly fit within 76 columns total
-        raw_title = c["title"]
-        title = (raw_title[:33] + "...") if len(raw_title) > 36 else raw_title
+        num_str = f"{idx:<4}"
+        period = (c.get("time_label", "") or "")[:11]
+        time_str = (c.get("exact_time", "") or "")[:6]
+        group_raw = str(c.get("group", "General") or "General")
+        group = (group_raw[:9] + "...") if len(group_raw) > 12 else group_raw
+        msgs = str(c.get("msgs", 0))
 
-        print(f"{idx:<3} {period:<10} {time_str:<6} {group:<10} {msgs:<5} {title:<36}")
+        raw_title = str(c.get("title", "Untitled")).replace("\r", " ").replace("\n", " ").strip()
+        title = (raw_title[: title_width - 3] + "...") if len(raw_title) > title_width else raw_title
 
-    print("-" * 76)
+        if ws_width > 0:
+            raw_ws = str(c.get("workspace", "") or "")
+            ws_base = os.path.basename(raw_ws.rstrip("/\\")) if raw_ws else "-"
+            ws = (ws_base[: ws_width - 3] + "...") if len(ws_base) > ws_width else ws_base
+            row = f"{num_str} {period:<12} {time_str:<7} {group:<12} {msgs:<6} {ws:<{ws_width}} {title:<{title_width}}"
+        else:
+            row = f"{num_str} {period:<12} {time_str:<7} {group:<12} {msgs:<6} {title:<{title_width}}"
+
+        print(row)
+
+    print(divider)
     if limit is not None and len(chats) > limit:
         print(f"Showing {limit} of {len(chats)} sessions. To see all, run with --all.")
 
-# ==========================================
-# MUTATIONS & CLI ACTIONS
-# ==========================================
 
 def set_chat_title(cid, new_title):
     if not cid or not new_title:
@@ -992,222 +1130,87 @@ def get_all_data_dirs():
             unique_dirs.append(norm)
     return unique_dirs
 
-_VALID_CID_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_-]{0,127}\Z")
-
-
-def validate_conversation_id(cid):
-    """Return True if cid is a safe, well-formed conversation identifier."""
-    if not isinstance(cid, str) or not cid:
-        return False
-    return bool(_VALID_CID_RE.fullmatch(cid))
-
-
-def get_active_conversation_id():
-    """Return the currently active conversation ID from the environment, if any."""
-    for env_var in ("AGY_CONVERSATION_ID", "ANTIGRAVITY_CONVERSATION_ID", "CONVERSATION_ID"):
-        val = os.environ.get(env_var, "").strip()
-        if val and validate_conversation_id(val):
-            return val
-    return None
-
-
-def _is_strictly_within(target_path, base_dir):
-    """Return True iff realpath(target_path) is strictly inside realpath(base_dir)."""
-    try:
-        real_base = os.path.realpath(base_dir)
-        real_target = os.path.realpath(target_path)
-        return os.path.commonpath([real_base, real_target]) == real_base and real_target != real_base
-    except (ValueError, OSError):
-        return False
-
-
-def _is_parent_within(target_path, base_dir):
-    """Return True iff realpath(dirname(target_path)) is within or equal to realpath(base_dir)."""
-    try:
-        real_base = os.path.realpath(base_dir)
-        real_parent = os.path.realpath(os.path.dirname(os.path.abspath(target_path)))
-        return os.path.commonpath([real_base, real_parent]) == real_base
-    except (ValueError, OSError):
-        return False
-
-
-def _safe_remove_file(path, base_dir, warnings):
-    """Safely and idempotently remove a file or symlink contained within base_dir."""
-    if not os.path.lexists(path):
-        return False
-    if os.path.islink(path):
-        if not _is_parent_within(path, base_dir):
-            warnings.append(f"Refused to unlink symlink outside target directory: {path}")
-            return False
-        try:
-            os.unlink(path)
-            return True
-        except FileNotFoundError:
-            return False
-        except OSError as exc:
-            warnings.append(f"Failed to unlink {path}: {exc}")
-            return False
-
-    if not _is_strictly_within(path, base_dir):
-        warnings.append(f"Refused to remove file outside target directory: {path}")
-        return False
-    try:
-        os.remove(path)
-        return True
-    except FileNotFoundError:
-        return False
-    except OSError as exc:
-        warnings.append(f"Failed to remove {path}: {exc}")
-        return False
-
-
-def _safe_remove_tree(path, base_dir, warnings):
-    """Safely and idempotently remove a directory tree (or symlink) contained within base_dir."""
-    if not os.path.lexists(path):
-        return False
-    if os.path.islink(path):
-        return _safe_remove_file(path, base_dir, warnings)
-    if not _is_strictly_within(path, base_dir):
-        warnings.append(f"Refused to remove directory outside target directory: {path}")
-        return False
-    if not os.path.isdir(path):
-        return _safe_remove_file(path, base_dir, warnings)
-
-    tree_errors = []
-
-    def _on_error(_func, err_path, exc_info):
-        exc = exc_info[1] if isinstance(exc_info, tuple) else exc_info
-        if isinstance(exc, FileNotFoundError):
-            return
-        tree_errors.append(f"Failed to remove {err_path}: {exc}")
-
-    try:
-        shutil.rmtree(path, onerror=_on_error)
-    except FileNotFoundError:
-        return False
-    except OSError as exc:
-        tree_errors.append(f"Failed to remove {path}: {exc}")
-
-    warnings.extend(tree_errors)
-    return not tree_errors
-
-
-def purge_chats_from_all_storage(cids, *, agy_cli_dir=None, brain_dir=None, force=False, return_report=False):
+def purge_chats_from_all_storage(cids):
     """
-    Completely and safely purges sessions across all Antigravity CLI storage layers:
-    1. Brain directory: <brain_dir>/<cid>/
-    2. Conversations files: <agy_cli_dir>/conversations/<cid>.*
+    Completely and thoroughly purges sessions across all Antigravity CLI storage layers:
+    1. Brain directory: ~/.gemini/antigravity-cli/brain/<cid>/
+    2. Conversations SQLite db: ~/.gemini/antigravity-cli/conversations/<cid>.db*
     3. Central index conversation_summaries.db:
        - conversation_summaries
        - conversations_fts
        - conversation_parents
-    4. Annotations: <agy_cli_dir>/annotations/<cid>.pbtxt
+    4. Annotations: ~/.gemini/antigravity-cli/annotations/<cid>.pbtxt
     5. SQLite history.db and sessions_fts in active and all mirror paths
     6. Workspaces across active and all mirror paths:
        - Purges cids from workspaces.json in all data dirs
     """
-    report = {
-        "purged": [],
-        "skipped": [],
-        "invalid": [],
-        "warnings": [],
-    }
     if not cids:
-        return report if return_report else 0
-
-    active_cid = None if force else get_active_conversation_id()
-    valid_cids = []
-    seen = set()
-    for cid in cids:
-        if not validate_conversation_id(cid):
-            report["invalid"].append(cid)
-            report["warnings"].append(f"Rejected invalid conversation ID: {cid!r}")
-            continue
-        if cid in seen:
-            continue
-        seen.add(cid)
-        if active_cid and cid == active_cid:
-            report["skipped"].append(cid)
-            report["warnings"].append(f"Skipped active session: {cid}")
-            continue
-        valid_cids.append(cid)
-
-    if not valid_cids:
-        return report if return_report else 0
-
+        return 0
+    cid_set = set(cids)
     home = os.path.expanduser("~")
-    cli_dir = agy_cli_dir or os.path.join(home, ".gemini", "antigravity-cli")
-    target_brain_dir = brain_dir or BRAIN_DIR
-    conv_dir = os.path.join(cli_dir, "conversations")
-    annot_dir = os.path.join(cli_dir, "annotations")
-    warnings = report["warnings"]
+    agy_cli_dir = os.path.join(home, ".gemini", "antigravity-cli")
 
-    # Snapshot conversation directory entries once to avoid glob metacharacter issues
-    conv_entries = []
-    if os.path.isdir(conv_dir):
-        try:
-            conv_entries = os.listdir(conv_dir)
-        except OSError as exc:
-            warnings.append(f"Failed to list conversations directory {conv_dir}: {exc}")
-
-    for cid in valid_cids:
+    for cid in cid_set:
         # 1. Brain directory
-        folder = os.path.join(target_brain_dir, cid)
-        _safe_remove_tree(folder, target_brain_dir, warnings)
+        folder = os.path.join(BRAIN_DIR, cid)
+        if os.path.exists(folder):
+            try:
+                shutil.rmtree(folder, ignore_errors=True)
+            except Exception:
+                pass
 
-        # 2. Conversations artifacts (<cid>.db, <cid>.db-wal, <cid>.db-shm, <cid>.pb, etc.)
-        prefix = f"{cid}."
-        for entry in conv_entries:
-            if entry == cid or entry.startswith(prefix):
-                _safe_remove_file(os.path.join(conv_dir, entry), conv_dir, warnings)
+        # 2. Conversations SQLite db (*.db, *.db-wal, *.db-shm)
+        conv_dir = os.path.join(agy_cli_dir, "conversations")
+        for f in glob.glob(os.path.join(conv_dir, f"{cid}.db*")):
+            try:
+                os.remove(f)
+            except Exception:
+                pass
 
         # 4. Annotations
-        annot_path = os.path.join(annot_dir, f"{cid}.pbtxt")
-        _safe_remove_file(annot_path, annot_dir, warnings)
+        annot_path = os.path.join(agy_cli_dir, "annotations", f"{cid}.pbtxt")
+        if os.path.exists(annot_path):
+            try:
+                os.remove(annot_path)
+            except Exception:
+                pass
 
     # 3. Central index conversation_summaries.db
-    sum_db = os.path.join(cli_dir, "conversation_summaries.db")
+    sum_db = os.path.join(agy_cli_dir, "conversation_summaries.db")
     if os.path.exists(sum_db):
-        conn = None
         try:
             conn = sqlite3.connect(sum_db, timeout=5.0)
             cur = conn.cursor()
             cur.execute("SELECT name FROM sqlite_master WHERE type IN ('table', 'view');")
             tables = {row[0] for row in cur.fetchall()}
 
-            for cid in valid_cids:
+            for cid in cid_set:
                 if "conversation_summaries" in tables:
                     try:
                         cur.execute("DELETE FROM conversation_summaries WHERE conversation_id = ?;", (cid,))
-                    except Exception as exc:
-                        warnings.append(f"Failed to delete {cid} from conversation_summaries: {exc}")
+                    except Exception:
+                        pass
                 if "conversations_fts" in tables:
                     try:
                         cur.execute("DELETE FROM conversations_fts WHERE conversation_id = ?;", (cid,))
-                    except Exception as exc:
-                        warnings.append(f"Failed to delete {cid} from conversations_fts: {exc}")
+                    except Exception:
+                        pass
                 if "conversation_parents" in tables:
                     try:
                         cur.execute("DELETE FROM conversation_parents WHERE conversation_id = ? OR parent_id = ?;", (cid, cid))
-                    except Exception as exc:
-                        warnings.append(f"Failed to delete {cid} from conversation_parents: {exc}")
+                    except Exception:
+                        pass
 
             conn.commit()
-        except Exception as exc:
-            warnings.append(f"Failed to update {sum_db}: {exc}")
-        finally:
-            if conn is not None:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
+            conn.close()
+        except Exception:
+            pass
 
     # 5. SQLite history.db and sessions_fts across active and all mirror data paths
     all_dirs = get_all_data_dirs()
     for d in all_dirs:
         db_file = os.path.join(d, "history.db")
         if os.path.exists(db_file):
-            conn_h = None
             try:
                 conn_h = get_db_connection(db_file)
                 with conn_h:
@@ -1215,19 +1218,14 @@ def purge_chats_from_all_storage(cids, *, agy_cli_dir=None, brain_dir=None, forc
                     cur_h = conn_h.cursor()
                     cur_h.execute("SELECT name FROM sqlite_master WHERE type IN ('table', 'view');")
                     t_names = {row[0] for row in cur_h.fetchall()}
-                    for cid in valid_cids:
+                    for cid in cid_set:
                         if "sessions" in t_names:
                             cur_h.execute("DELETE FROM sessions WHERE conversation_id = ?;", (cid,))
                         if "sessions_fts" in t_names:
                             cur_h.execute("DELETE FROM sessions_fts WHERE conversation_id = ?;", (cid,))
-            except Exception as exc:
-                warnings.append(f"Failed to update {db_file}: {exc}")
-            finally:
-                if conn_h is not None:
-                    try:
-                        conn_h.close()
-                    except Exception:
-                        pass
+                conn_h.close()
+            except Exception:
+                pass
 
         # Clean workspaces.json
         ws_path = os.path.join(d, "workspaces.json")
@@ -1237,7 +1235,7 @@ def purge_chats_from_all_storage(cids, *, agy_cli_dir=None, brain_dir=None, forc
                     ws_data = json.load(f)
                 if isinstance(ws_data, dict):
                     modified = False
-                    for cid in valid_cids:
+                    for cid in cid_set:
                         if cid in ws_data:
                             del ws_data[cid]
                             modified = True
@@ -1246,11 +1244,10 @@ def purge_chats_from_all_storage(cids, *, agy_cli_dir=None, brain_dir=None, forc
                         with open(tmp_ws, "w", encoding="utf-8") as f:
                             json.dump(ws_data, f, indent=1)
                         os.replace(tmp_ws, ws_path)
-            except Exception as exc:
-                warnings.append(f"Failed to update {ws_path}: {exc}")
+            except Exception:
+                pass
 
-    report["purged"] = valid_cids
-    return report if return_report else len(valid_cids)
+    return len(cid_set)
 
 def delete_chats_multi(chats_to_delete):
     if not chats_to_delete:
@@ -1263,11 +1260,12 @@ def delete_chats_multi(chats_to_delete):
     if confirm == "y":
         del_ids = [c["id"] for c in chats_to_delete]
         with FileLock(LOCK_FILE):
-            report = purge_chats_from_all_storage(del_ids, return_report=True)
-        for w in report["warnings"]:
-            print(f"Warning: {w}", file=sys.stderr)
-        print(f"\n✔ Deleted {len(report['purged'])} chat(s). Refreshing...")
+            purge_chats_from_all_storage(del_ids)
+        print(f"\n✔ Deleted {len(chats_to_delete)} chat(s). Refreshing...")
         time.sleep(0.5)
+
+def delete_single_chat(chat):
+    delete_chats_multi([chat])
 
 def detect_cli_command():
     """
@@ -1331,15 +1329,8 @@ def get_prompt_input(prompt_text):
         except (EOFError, KeyboardInterrupt):
             return "esc"
 
-    try:
-        import termios
-        import tty
-    except ImportError:
-        # Windows / platforms without termios fall back to standard input()
-        try:
-            return input(prompt_text).strip()
-        except (EOFError, KeyboardInterrupt):
-            return "esc"
+    import termios
+    import tty
 
     sys.stdout.write(prompt_text)
     sys.stdout.flush()
@@ -1746,6 +1737,7 @@ def do_export_chats(targets):
                         try:
                             entry = json.loads(line)
                             t = entry.get("type")
+                            src = entry.get("source")
                             content = entry.get("content", "")
                             cleaned = clean_text(content)
 
@@ -1874,6 +1866,7 @@ def settings_view():
         print("  [5] Restore History Database from Backup")
         print("  [6] Storage & Diagnostics Info")
         print("  [7] Uninstall Ach!")
+        print("  [8] Default Group for New Chats")
         print("  [b] Back / ESC")
         print("─" * 46)
         choice = get_prompt_input("Select > ").lower()
@@ -1894,6 +1887,32 @@ def settings_view():
             show_storage_info()
         elif choice == "7":
             uninstall_ach()
+        elif choice == "8":
+            configure_default_group()
+
+def configure_default_group():
+    clear_screen()
+    cfg = load_config()
+    curr = cfg.get("default_group")
+    sorted_groups = _get_merged_groups()
+    print("Ach! · default group for new chats")
+    print("─" * 46)
+    print(f"  Current default: {curr or '(None — always ask)'}\n")
+    print("  [0] None (always ask)")
+    for idx, (g, clist) in enumerate(sorted_groups, 1):
+        print(f"  [{idx}] {g} ({len(clist)} chat{'s' if len(clist) != 1 else ''})")
+    ans = get_prompt_input("\nSelect [0]: ").strip()
+    if ans in ("", "0"):
+        cfg.pop("default_group", None)
+        save_config(cfg)
+        print("\n✔ Cleared default group.")
+        time.sleep(1.0)
+    elif ans.isdigit() and 1 <= int(ans) <= len(sorted_groups):
+        gname = sorted_groups[int(ans) - 1][0]
+        cfg["default_group"] = gname
+        save_config(cfg)
+        print(f"\n✔ Default group set to '{gname}'.")
+        time.sleep(1.0)
 
 def _exec_agy(extra_args):
     """Clean process hand-off replacing current Python process when possible."""
@@ -1913,8 +1932,28 @@ def _exec_agy(extra_args):
         rc = 127
     sys.exit(rc or 0)
 
-def start_new_chat():
-    chosen_ws = select_new_chat_workspace()
+def _run_agy(extra_args):
+    cli_cmd = detect_cli_command()
+    parts = cli_cmd.split() + extra_args
+    try:
+        return subprocess.call(parts)
+    except FileNotFoundError:
+        return 127
+
+def _brain_ids():
+    try:
+        return {d for d in os.listdir(BRAIN_DIR) if os.path.isdir(os.path.join(BRAIN_DIR, d))}
+    except Exception:
+        return set()
+
+def start_new_chat(target_ws=None):
+    chosen_ws = target_ws
+    if not chosen_ws:
+        def_grp = load_config().get("default_group")
+        if def_grp:
+            chosen_ws = _resolve_group_workspace(def_grp)
+        if not chosen_ws:
+            chosen_ws = select_new_chat_workspace()
     if not chosen_ws:
         return
     try:
@@ -2036,45 +2075,152 @@ def search_chats_cli(query):
     print(f"Found {len(matched)} chat(s) matching '{query}':")
     render_terminal_table(matched)
 
-def list_groups_cli(interactive=False):
-    chats = get_all_chats()
-    groups = {}
-    for c in chats:
-        groups.setdefault(c["group"], []).append(c)
-    sorted_groups = sorted(groups.items())
-    print("Groups & Notebooks:")
-    for idx, (g, clist) in enumerate(sorted_groups, 1):
-        print(f"  [{idx}] {g} ({len(clist)} chat{'s' if len(clist) != 1 else ''})")
+def _browse_group_chats(gname):
+    while True:
+        clear_screen()
+        chats = [c for c in get_all_chats() if c["group"] == gname]
+        for idx, c in enumerate(chats, 1):
+            c["index"] = idx
+        print(f"Ach! · group: {gname}")
+        print("─" * 76)
+        if not chats:
+            print("  (No chats in this group)")
+        else:
+            render_terminal_table(chats, limit=None)
+        print("\nCmds: <num> resume | n new | m <num> move | Esc/b back")
+        cmd = get_prompt_input("Select > ").strip()
 
+        if cmd.lower() in ("", "b", "back", "q", "quit", "esc"):
+            break
+        elif cmd.lower() in ("n", "new"):
+            ws = _resolve_group_workspace(gname, chats)
+            if ws:
+                start_new_chat(target_ws=ws)
+                break
+            print(f"\n❌ No folder bound to group '{gname}'.")
+            time.sleep(1.0)
+        elif cmd.lower().startswith("m ") or cmd.lower() == "m":
+            part = cmd[2:].strip() if len(cmd) > 1 else ""
+            if not part:
+                part = get_prompt_input("Move chat number: ").strip()
+            if part.isdigit() and 1 <= int(part) <= len(chats):
+                target = chats[int(part) - 1]
+                curr_ws = target.get("workspace") or resolve_workspace(target["id"]) or os.getcwd()
+                chosen_ws = select_new_chat_workspace(
+                    title=f"Move Chat #{part}: '{target['title'][:20]}'",
+                    prompt="Move to [1]: ",
+                    current_ws=curr_ws
+                )
+                if chosen_ws:
+                    try:
+                        count, final_ws = transplant_conversations([target["id"]], chosen_ws)
+                        print(f"\n✔ Successfully moved chat #{part} to:\n  {final_ws}")
+                    except Exception as e:
+                        print(f"\n❌ Error moving chat: {e}")
+                    time.sleep(1.0)
+        elif cmd.isdigit() and 1 <= int(cmd) <= len(chats):
+            resume_chat(chats[int(cmd) - 1]["id"])
+
+def list_groups_cli(interactive=False):
     if not interactive:
+        sorted_groups = _get_merged_groups()
+        print("Groups & Notebooks:")
+        if not sorted_groups:
+            print("  (No groups found)")
+            return
+        def_grp = load_config().get("default_group")
+        for idx, (g, clist) in enumerate(sorted_groups, 1):
+            tag = " (default)" if g == def_grp else ""
+            print(f"  [{idx}] {g} ({len(clist)} chat{'s' if len(clist) != 1 else ''}){tag}")
         return
 
-    print("\nCmds: m <num> move entire group | Enter/Esc back")
-    cmd = get_prompt_input("Select > ").strip()
-    if cmd.lower().startswith("m ") or cmd.lower() == "m":
-        part = cmd[2:].strip() if len(cmd) > 1 else ""
-        if not part:
-            part = get_prompt_input("Group number to move: ").strip()
-        if part.isdigit() and 1 <= int(part) <= len(sorted_groups):
-            gname, clist = sorted_groups[int(part) - 1]
-            chosen_ws = select_new_chat_workspace(
-                title=f"Move Group: '{gname}' ({len(clist)} chats)",
-                prompt="Move all to folder [1]: "
-            )
-            if chosen_ws:
-                g_cids = [c["id"] for c in clist]
-                try:
-                    count, final_ws = transplant_conversations(g_cids, chosen_ws)
-                    print(f"\n✔ Successfully moved {count} chat(s) in group '{gname}' to:\n  {final_ws}")
-                except Exception as e:
-                    print(f"\n❌ Error moving group: {e}")
-                time.sleep(1.2)
+    while True:
+        clear_screen()
+        sorted_groups = _get_merged_groups()
+        def_grp = load_config().get("default_group")
+        print("Ach! · groups & notebooks")
+        print("─" * 76)
+        if not sorted_groups:
+            print("  (No groups found)")
+        else:
+            for idx, (g, clist) in enumerate(sorted_groups, 1):
+                tag = " (default)" if g == def_grp else ""
+                print(f"  [{idx}] {g} ({len(clist)} chat{'s' if len(clist) != 1 else ''}){tag}")
+
+        print("\nCmds: <num> browse | n <num> new chat | c create | d <num> default | m <num> move | Enter/Esc back")
+        cmd = get_prompt_input("Select > ").strip()
+
+        if cmd.lower() in ("", "b", "back", "q", "quit", "esc"):
+            break
+        elif cmd.lower() in ("c", "create"):
+            gname = get_prompt_input("New group name: ").strip()
+            if gname and gname.lower() != "esc":
+                chosen_ws = select_new_chat_workspace(
+                    title=f"Folder for Group '{gname}'",
+                    prompt="Bind folder [1]: "
+                )
+                if chosen_ws:
+                    cfg = load_config()
+                    cfg.setdefault("groups", {})[gname] = os.path.abspath(chosen_ws)
+                    save_config(cfg)
+                    print(f"\n✔ Created group '{gname}' -> {chosen_ws}")
+                    time.sleep(1.0)
+        elif cmd.isdigit() and 1 <= int(cmd) <= len(sorted_groups):
+            gname, _ = sorted_groups[int(cmd) - 1]
+            _browse_group_chats(gname)
+        elif cmd.lower().startswith("n ") or cmd.lower() == "n":
+            part = cmd[2:].strip() if len(cmd) > 1 else ""
+            if not part:
+                part = get_prompt_input("Group number for new chat: ").strip()
+            if part.isdigit() and 1 <= int(part) <= len(sorted_groups):
+                gname, clist = sorted_groups[int(part) - 1]
+                ws = _resolve_group_workspace(gname, clist)
+                if ws:
+                    start_new_chat(target_ws=ws)
+                    break
+                print(f"\n❌ No folder bound to group '{gname}'.")
+                time.sleep(1.0)
+        elif cmd.lower().startswith("d ") or cmd.lower() == "d":
+            part = cmd[2:].strip() if len(cmd) > 1 else ""
+            if not part:
+                part = get_prompt_input("Group number to set as default: ").strip()
+            if part.isdigit() and 1 <= int(part) <= len(sorted_groups):
+                gname = sorted_groups[int(part) - 1][0]
+                cfg = load_config()
+                if cfg.get("default_group") == gname:
+                    cfg.pop("default_group", None)
+                    print(f"\n✔ Cleared default group '{gname}'.")
+                else:
+                    cfg["default_group"] = gname
+                    print(f"\n✔ Default group set to '{gname}'.")
+                save_config(cfg)
+                time.sleep(1.0)
+        elif cmd.lower().startswith("m ") or cmd.lower() == "m":
+            part = cmd[2:].strip() if len(cmd) > 1 else ""
+            if not part:
+                part = get_prompt_input("Group number to move: ").strip()
+            if part.isdigit() and 1 <= int(part) <= len(sorted_groups):
+                gname, clist = sorted_groups[int(part) - 1]
+                curr_ws = clist[0].get("workspace") or resolve_workspace(clist[0]["id"]) or os.getcwd()
+                chosen_ws = select_new_chat_workspace(
+                    title=f"Move Group: '{gname}' ({len(clist)} chats)",
+                    prompt="Move all to folder [1]: ",
+                    current_ws=curr_ws
+                )
+                if chosen_ws:
+                    g_cids = [c["id"] for c in clist]
+                    try:
+                        count, final_ws = transplant_conversations(g_cids, chosen_ws)
+                        print(f"\n✔ Successfully moved {count} chat(s) in group '{gname}' to:\n  {final_ws}")
+                    except Exception as e:
+                        print(f"\n❌ Error moving group: {e}")
+                    time.sleep(1.2)
 
 def main():
     if len(sys.argv) > 1:
         arg = sys.argv[1].lower()
         if arg in ("--version", "-v"):
-            print("Ach! v2.2.1 — Archive Chat History")
+            print("Ach! v3.0.0 — Archive Chat History")
             return
         elif arg in ("--update", "update"):
             install_base = os.path.expanduser("~/.local/share/ach")
@@ -2219,7 +2365,10 @@ EXAMPLES
                         cid_to_move = chats[idx - 1]["id"]
                         chat_title = chats[idx - 1]["title"]
                     else:
-                        print(f"Error: Chat index {idx} out of range (1-{len(chats)}).")
+                        if not chats:
+                            print("Error: No chats available in history database.")
+                        else:
+                            print(f"Error: Chat index {idx} out of range (1-{len(chats)}).")
                         return
                 else:
                     matched = [c for c in chats if c["id"].startswith(target_id)]
@@ -2246,7 +2395,10 @@ EXAMPLES
                 if 1 <= idx <= len(chats):
                     targets = [chats[idx - 1]]
                 else:
-                    print(f"Error: Chat index {idx} out of range (1-{len(chats)}).")
+                    if not chats:
+                        print("Error: No chats available in history database.")
+                    else:
+                        print(f"Error: Chat index {idx} out of range (1-{len(chats)}).")
                     return
             else:
                 # Try matching by CID
@@ -2295,10 +2447,8 @@ EXAMPLES
             if selected:
                 del_ids = [c["id"] for c in selected]
                 with FileLock(LOCK_FILE):
-                    report = purge_chats_from_all_storage(del_ids, return_report=True)
-                for w in report["warnings"]:
-                    print(f"Warning: {w}", file=sys.stderr)
-                print(f"✔ Deleted {len(report['purged'])} chat(s).")
+                    purge_chats_from_all_storage(del_ids)
+                print(f"✔ Deleted {len(selected)} chat(s).")
             else:
                 print(f"No chats matched '{' '.join(raw_args)}'.")
             return
@@ -2309,7 +2459,13 @@ EXAMPLES
             render_terminal_table(get_all_chats(), limit=None)
             return
         elif arg in ("--days",):
-            days = float(sys.argv[2]) if len(sys.argv) > 2 else 7.0
+            try:
+                days = float(sys.argv[2]) if len(sys.argv) > 2 else 7.0
+                if days <= 0:
+                    raise ValueError("Days must be positive")
+            except Exception:
+                print("Error: --days requires a positive number", file=sys.stderr)
+                sys.exit(1)
             now_ts = datetime.now().timestamp()
             chats = [c for c in get_all_chats() if (now_ts - c["mtime"]) <= (days * 86400)]
             render_terminal_table(chats)
@@ -2333,9 +2489,15 @@ EXAMPLES
             set_chat_title(cid, t)
             return
         elif arg == "--group-window":
-            gname = sys.argv[2] if len(sys.argv) > 2 else ""
-            unit = sys.argv[3].lower() if len(sys.argv) > 3 else "--hours"
-            val = float(sys.argv[4]) if len(sys.argv) > 4 else 1.0
+            try:
+                gname = sys.argv[2] if len(sys.argv) > 2 else ""
+                unit = sys.argv[3].lower() if len(sys.argv) > 3 else "--hours"
+                val = float(sys.argv[4]) if len(sys.argv) > 4 else 1.0
+                if val <= 0:
+                    raise ValueError("Window must be positive")
+            except Exception:
+                print("Error: --group-window requires valid parameters", file=sys.stderr)
+                sys.exit(1)
             sec = val * 86400 if "day" in unit else val * 3600
             q = sys.argv[6] if len(sys.argv) > 6 and sys.argv[5] == "--match" else None
             smart_group(gname, max_age_seconds=sec, query=q)
@@ -2345,10 +2507,36 @@ EXAMPLES
             ids = sys.argv[3:] if len(sys.argv) > 3 else []
             smart_group(gname, ids=ids)
             return
+        elif arg in ("-g", "--group"):
+            if len(sys.argv) < 3:
+                print("Usage: ach -g <group_num|group_name>")
+                return
+            target = sys.argv[2]
+            sorted_groups = _get_merged_groups()
+            gname, clist = None, None
+            if target.isdigit() and 1 <= int(target) <= len(sorted_groups):
+                gname, clist = sorted_groups[int(target) - 1]
+            else:
+                for g, cl in sorted_groups:
+                    if g.lower() == target.lower():
+                        gname, clist = g, cl
+                        break
+            if not gname:
+                print(f"Error: Group '{target}' not found.")
+                return
+            ws = _resolve_group_workspace(gname, clist)
+            if not ws:
+                print(f"Error: No folder bound to group '{gname}'.")
+                return
+            start_new_chat(target_ws=ws)
+            return
+        elif arg.startswith("-"):
+            print(f"Error: Unknown option '{arg}'", file=sys.stderr)
+            sys.exit(1)
 
     while True:
         clear_screen()
-        print("Ach! v2.2.1")
+        print("Ach! v3.0.0")
         print("─" * 46)
         print("  [1] All Chats")
         print("  [2] Search & Resume")

@@ -137,7 +137,7 @@ class TestSessionTransplant(unittest.TestCase):
         conn_agy.close()
         
         self.assertIsNotNone(agy_row)
-        self.assertIn("file://" + os.path.abspath(self.target_ws1), agy_row[0])
+        self.assertIn("file://" + os.path.abspath(self.target_ws1), json.loads(agy_row[0]))
         self.assertIsNotNone(fts_row)
         self.assertEqual(fts_row[0], os.path.abspath(self.target_ws1))
 
@@ -186,13 +186,14 @@ class TestSessionTransplant(unittest.TestCase):
         for cid in cids:
             sum_row = conn_agy.execute("SELECT workspace_uris FROM conversation_summaries WHERE conversation_id = ?;", (cid,)).fetchone()
             fts_row = conn_agy.execute("SELECT workspace FROM conversations_fts WHERE conversation_id = ?;", (cid,)).fetchone()
-            self.assertIn("file://" + os.path.abspath(self.target_ws2), sum_row[0])
+            self.assertIn("file://" + os.path.abspath(self.target_ws2), json.loads(sum_row[0]))
             self.assertEqual(fts_row[0], os.path.abspath(self.target_ws2))
         conn_agy.close()
 
     def test_cli_parsing(self):
         script_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "ach.py"))
         env = os.environ.copy()
+        env["PYTHONIOENCODING"] = "utf-8"
         env["SESSIONLIST_DATA_DIR"] = self.data_dir
         env["AGY_SUMMARIES_DB"] = self.agy_db_path
 

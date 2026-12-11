@@ -1,39 +1,35 @@
 # Ach!
 
-**Archive Chat History** — Unified session manager for Google Antigravity CLI (`ach`).
+**Archive Chat History** — Multi-CLI, multi-profile, local-first AI session history manager (`ach`).
 
-[![Release](https://img.shields.io/badge/version-2.2.1-blue.svg)](https://github.com/AshraArc/ach-cli/releases)
+[![Release](https://img.shields.io/badge/version-3.0.0-blue.svg)](https://github.com/AshraArc/ach-cli/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Engine](https://img.shields.io/badge/search-SQLite%20FTS5-orange.svg)](#architecture--how-it-works)
+[![Engine](https://img.shields.io/badge/search-SQLite%20FTS5-orange.svg)](#architecture)
+[![Deps](https://img.shields.io/badge/required%20deps-0-brightgreen.svg)](#installation)
 
-`Ach!` (`ach`) provides SQLite FTS5 full-text search, 1-key interactive session resuming, workspace transplanting (`ach mv`), batch maintenance, Markdown export (`ach -x`), and zero-token in-chat conversational history recall.
+`Ach!` (`ach`) indexes and searches AI coding sessions across **Antigravity, Claude Code, Codex, Gemini CLI, and Aider** in a single local SQLite WAL + FTS5 database—with pre-index secret redaction, a split-pane fuzzy TUI, multi-account profile isolation, an optional local MCP server, and zero required external dependencies.
 
 ---
 
 ## Highlights
 
-- **Fast FTS5 Search**: Query complete conversation histories, titles, and notebooks in under 4ms using SQLite WAL mode (`sessions_fts`).
-- **1-Key Resume**: Jump straight into active sessions via `os.execvp` into `agy --conversation <cid>` in the original workspace without copying 36-character UUIDs.
-- **Workspace Transplanting (`ach mv`)**: Move single sessions or entire notebook groups to a new project directory.
-- **Batch Cleanup**: Prune dead or test chats in bulk with ranges (`ach rm 1-3` / `d 1-3`) or lists (`ach -d 1,3,4` / `d 1,3,4`).
-- **Markdown Export (`ach -x`)**: Export conversation transcripts to clean Markdown files in `.agents/exported_chats/`.
-- **Zero-Token Fast Path**: In-chat `/history`, `/sessions`, `/find`, and `/recall` stream pre-formatted 76-column tables with zero LLM generation latency.
-- **Concurrency Safe**: Advisory kernel locking (`history.lock` via `flock`) prevents race conditions across multi-terminal setups.
+- **Sub-4ms FTS5 Search**: Full-text search across titles, transcripts, and notebooks using SQLite WAL mode (`sessions_fts`).
+- **Split-Pane Fuzzy TUI**: Launch `ach` with no arguments for live fuzzy search + redacted transcript preview (auto-collapses on narrow terminals; set `ACH_TUI=classic` for the classic menu).
+- **Multi-CLI Ingestion**: Built-in adapters for `antigravity`, `claude-code`, `codex`, `gemini-cli`, and `aider` (`ach sync --cli <name|all>`).
+- **Multi-Profile Isolation**: Separate databases per account/workspace via `profiles.toml`, `--profile <id>`, or `--all-profiles`.
+- **Pre-Index Secret Redaction**: 3-stage redactor (PEM blocks, token prefixes, gated Shannon entropy) strips secrets before anything hits FTS5 or MCP output.
+- **Zero-Token In-Chat Fast Path**: `/history`, `/sessions`, `/find`, and `/recall` stream pre-formatted tables with zero LLM generation overhead.
+- **Full Lifecycle & Ops**: `init`, `doctor`, `backup`, `reindex`, `prune`, `stats`, `watch`, `mcp`, `completions`, `mv` (workspace transplant), `rm`, and `-x` (Markdown export).
+- **Optional Encryption & Sync**: Opt-in SQLCipher encryption (`[crypto]`) and HLC tombstone delta export (`ach sync --remote`).
 
 ---
 
 ## Installation
 
-### macOS / Linux / BSD (POSIX `sh`, no `bash` required)
+### macOS / Linux / BSD (POSIX `sh`)
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/AshraArc/ach-cli/main/get.sh | sh
-```
-
-Custom binary prefix (e.g., `ag` instead of `ach`):
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/AshraArc/ach-cli/main/get.sh | sh -s -- ag
 ```
 
 ### Windows (PowerShell)
@@ -50,183 +46,74 @@ uv tool install git+https://github.com/AshraArc/ach-cli.git
 pipx install git+https://github.com/AshraArc/ach-cli.git
 ```
 
-By default, `get.sh`, `install.sh`, and `get.ps1` install three launchers (`~/.local/bin/` on Unix, `%LOCALAPPDATA%\ach\bin` on Windows):
-- `ach`: Unified entry point (launches interactive TUI with no args, or runs headless CLI flags).
-- `ach-h`: Fast non-interactive table dump (`--list` default, `< 90ms`).
-- `ach-m`: Direct interactive terminal management dashboard.
+Optional extras (core CLI requires **zero** third-party packages):
+
+```sh
+pip install "ach-cli[crypto]"   # sqlcipher3 + keyring
+pip install "ach-cli[watch]"    # watchdog live transcript indexer
+pip install "ach-cli[mcp]"      # local MCP server extras
+```
 
 ### Antigravity In-Chat Plugin
-
-To enable conversational session recall inside active Antigravity chats:
 
 ```bash
 agy plugin install https://github.com/AshraArc/ach-cli
 ```
 
-*Or install locally:* `agy plugin install /path/to/ach-cli`
-
 ---
 
-## Architecture & How It Works
-
-### 1. System Architecture & Storage
+## Architecture
 
 ```mermaid
 flowchart TD
-    DB["conversation_summaries.db"] --> Sync["Sync & Indexer (ach.py)"]
-    Brain["brain/<cid>/ (Transcripts & Artifacts)"] --> Sync
-    Sync --> Lock{"history.lock (Kernel flock)"}
-    Lock --> SQLite["history.db (SQLite WAL + sessions_fts FTS5)"]
-    Lock --> Workspaces["workspaces.json"]
-```
-
-### 2. CLI & Interactive Execution
-
-```mermaid
-flowchart TD
-    Entry["ach / ach-h / ach-m"] --> Mode{"Arguments Passed?"}
-    Mode -- "Yes (Headless CLI)" --> CLI["ach -l | ach -s | ach mv | ach rm | ach -x"]
-    CLI --> Out["Stream Formatted Table / Export / Mutate"]
-    Mode -- "No (Interactive TUI)" --> TUI["Main Menu (ach / ach-m)"]
-    TUI --> Pick["Select Session <num> or Search"]
-    Pick --> Exec["os.execvp -> agy --conversation <cid> (in original workspace)"]
-```
-
-### 3. In-Chat Skill Fast-Path
-
-```mermaid
-flowchart TD
-    Prompt["User: /history | /sessions | /find <query> | /recall <query>"] --> Skill["ach SKILL.md"]
-    Skill --> Cmd["ach --list  /  ach -s <query>"]
-    Cmd --> Stream["Stream 76-col Table (0 LLM token overhead)"]
+    CLIs["Antigravity · Claude Code · Codex · Gemini CLI · Aider"] --> Adapters["ach/adapters/*"]
+    Adapters --> Redactor["3-Stage Secret Redactor (ach/redactor.py)"]
+    Redactor --> Lock{"Cross-Platform FileLock (ach/locking.py)"}
+    Lock --> DB["Per-Profile SQLite WAL + FTS5 (ach/db.py)"]
+    DB --> TUI["Split-Pane Fuzzy TUI (ach/tui.py)"]
+    DB --> CLI["Headless CLI & Lifecycle (ach/cli.py, ach/lifecycle.py)"]
+    DB --> MCP["Local Single-Profile MCP Server (ach/mcp_server.py)"]
 ```
 
 ---
 
-## CLI Shortcuts, Flags & Examples
+## CLI Reference
 
-### Complete CLI Reference
-
-| Flag / Command | Description | Example |
+| Command / Flag | Description | Example |
 | :--- | :--- | :--- |
-| `-h`, `--help` | Show POSIX-style help message | `ach --help` |
-| `-v`, `--version` | Show version information | `ach -v` |
-| `-l`, `--list` | Show 15 most recent chats (default for `ach-h`) | `ach -l` |
-| `-a`, `--all`, `--list-all` | Show complete uncapped history | `ach -a` |
-| `--days <N>` | Filter chats from the last `N` days | `ach --days 7` |
-| `-H`, `--hours <N>` | Filter chats from the last `N` hours | `ach -H 2` |
-| `-s`, `--search <query>` | Full-text search (FTS5) across titles, history, and notebooks | `ach -s "auth bug"` |
-| `-x`, `--export <id\|all>` | Export session(s) directly to Markdown (`.md`) | `ach -x 1` |
-| `-d`, `--delete`, `--del`, `rm <ids...>` | Delete session(s) non-interactively | `ach rm 1-3` |
-| `mv <id\|num> [target_dir]` | Move/transplant chat to target directory (default: CWD) | `ach mv 2 ~/projects/api` |
-| `mv -g`, `--group <name> [target_dir]` | Move all chats in a group to target directory | `ach mv -g backend ~/api` |
-| `--groups-cli` | List all notebook groups | `ach --groups-cli` |
-| `--set-title <id> "<title>"` | Set clean abstracted session title | `ach --set-title 1 "Fix FTS5"` |
-| `--update` | Check and pull latest updates | `ach --update` |
-| `--uninstall` | Uninstall Ach! and its shortcuts | `ach --uninstall` |
+| `ach` | Launch split-pane fuzzy TUI (`ACH_TUI=classic` for classic menu) | `ach` |
+| `ach -l`, `--list` | List 15 most recent sessions | `ach -l` |
+| `ach -a`, `--all` | List complete uncapped history | `ach -a` |
+| `ach --days <N>` / `-H <N>` | Filter sessions by last `N` days or hours | `ach --days 7` |
+| `ach -s <query>` | Full-text FTS5 search across titles and transcripts | `ach -s "sqlite wal"` |
+| `ach -x <id\|all>` | Export session(s) to Markdown (`.agents/exported_chats/`) | `ach -x 1` |
+| `ach mv <id> [dir]` | Transplant session (or `-g <group>`) to another workspace | `ach mv 2 ~/projects/api` |
+| `ach rm <ids>` / `-d` | Delete session(s) by list or range | `ach rm 1-3` |
+| `ach sync [--cli <name>] [--remote]` | Ingest CLI transcripts or export HLC sync delta | `ach sync --cli all` |
+| `ach init [--force]` | Initialize config, DB, and detect installed CLIs | `ach init` |
+| `ach doctor [--json]` | Run health, schema, lock, and permission checks | `ach doctor --json` |
+| `ach backup [--out <path>]` | Create a consistent SQLite backup | `ach backup` |
+| `ach reindex` | Rebuild the FTS5 index from stored sessions | `ach reindex` |
+| `ach prune --older-than <Nd\|Nw>` | Prune old sessions (`--dry-run`, `--yes`) | `ach prune --older-than 90d --dry-run` |
+| `ach stats [--json]` | Show session counts, DB size, and CLI breakdown | `ach stats` |
+| `ach watch [start\|stop\|status]` | Manage background transcript watcher daemon | `ach watch start` |
+| `ach mcp [--profile <id>]` | Run local single-profile JSON-RPC MCP server | `ach mcp --profile work` |
+| `ach completions <shell>` | Print shell completions (`bash`, `zsh`, `fish`, `pwsh`) | `ach completions zsh` |
+| `ach --set-title <id> "<title>"` | Set clean session title | `ach --set-title 1 "Fix FTS5"` |
+| `ach --update` / `--uninstall` | Self-update or remove Ach! | `ach --update` |
 
-### Copy-Paste Examples & Sample Output
+### Shell Completions
 
-**List recent sessions (`ach -l` or `ach-h`):**
 ```bash
-ach -l
+# Bash
+eval "$(ach completions bash)"
+# Zsh
+eval "$(ach completions zsh)"
+# Fish
+ach completions fish | source
+# PowerShell
+ach completions pwsh | Out-String | Invoke-Expression
 ```
-```text
-#   Time          Workspace          Title
-1   Today 18:24   ach-cli            Investigate FTS5 full-text recall benchmark
-2   Today 15:10   ach-cli            Build sqlite wal query pipeline & flock mutex
-3   Yesterday     anti-g             Add multi-workspace transcript sync
-```
-
-**Full-text search (`ach -s "<query>"`):**
-```bash
-ach -s "sqlite wal"
-```
-```text
-#   Time          Workspace          Title
-1   Today 15:10   ach-cli            Build sqlite wal query pipeline & flock mutex
-```
-
-**Time-filtered history (`--days <N>` / `-H <N>`):**
-```bash
-ach --days 7
-ach -H 2
-```
-
-**Export to Markdown (`ach -x <id|all>`):**
-```bash
-ach -x 1
-ach -x all
-```
-```text
-Exported session 1 -> .agents/exported_chats/2026-11-23_Investigate_FTS5_recall.md
-```
-
-**Transplant sessions or groups (`ach mv`):**
-```bash
-ach mv 2 ~/projects/api
-ach mv -g backend ~/projects/api
-```
-
-**Batch delete (`ach rm` / `ach -d`):**
-```bash
-ach rm 1-3
-ach -d 1,4,7
-```
-
-**Manage titles, groups, and lifecycle:**
-```bash
-ach --groups-cli
-ach --set-title 1 "FTS5 Benchmark"
-ach --update
-ach --uninstall
-```
-
----
-
-## Interactive TUI Shortcuts (`ach` / `ach-m`)
-
-Launch the keyboard-driven dashboard with `ach` or `ach-m`:
-
-```text
-Ach! v2.2.1
-────────────────────────────────────────────────────────────
-[1] Today 18:24  Investigate FTS5 full-text recall benchmark
-[2] Today 15:10  Build sqlite wal query pipeline & flock mutex
-[3] Yesterday    Add multi-workspace transcript sync
-```
-
-### Main Dashboard & All Chats
-- `<num>`: Resume selected session immediately in its original workspace.
-- `m <num>`: Move/transplant session `<num>` to another workspace directory.
-- `e <num>`: Edit chat title or update group label.
-- `x <num|all>`: Export session `<num>` (or `all`) to Markdown.
-- `d <n1,n2..>` / `d 1-3`: Batch delete sessions by list or range (e.g. `d 1,3,4` or `d 1-3`).
-- `n`: Launch a brand-new Antigravity session.
-- `Esc` / `b`: Return to previous menu or cancel.
-
-### Search & Resume
-- Enter search mode from the Main Menu to query titles, transcripts, and notebooks via SQLite FTS5, then press `<num>` to resume.
-
-### Groups & Notebooks
-- View and filter sessions by notebook group; use `m <num>` to move/transplant a group or session.
-
-### Settings (`[1]-[7]`)
-- Configure display limits, default workspace behavior, sync/index preferences, and maintenance options directly from the Settings menu (`[1]`–`[7]`).
-
----
-
-## In-Chat Conversational Usage
-
-Inside any active Antigravity chat, trigger session history with slash commands or natural language:
-
-| Goal | Slash Command / Natural Language Trigger |
-| :--- | :--- |
-| **Recent sessions** | `/history`, `/sessions`, or `"show my chat history"` |
-| **Search transcripts** | `/find <query>`, `/recall <query>`, or `"search history for sqlite fts5"` |
-| **Full archive** | `"show me all chat histories"` |
-| **Time filter** | `"history of past 7 days"` or `"past 2 hours"` |
-| **Notebook groups** | `"show my notebook groups"` |
 
 ---
 
@@ -234,41 +121,32 @@ Inside any active Antigravity chat, trigger session history with slash commands 
 
 ```text
 ach-cli/
-├── ach.py                      # Core engine: SQLite WAL/FTS5 index, TUI, CLI, flock locking
-├── get.sh                      # POSIX sh 1-line remote installer (macOS/Linux/BSD)
-├── get.ps1                     # Windows PowerShell 1-line remote installer
-├── install.sh / install.ps1    # Local installers (installs ach, ach-h, ach-m)
-├── uninstall.sh / uninstall.ps1# Uninstaller scripts (Unix & Windows)
-├── pyproject.toml              # Universal Python packaging (uv / pipx)
-├── plugin.json                 # Antigravity plugin manifest
-├── README.md                   # Documentation & usage reference
-├── v2.2.1.md                   # v2.2.1 release notes
-└── skills/
-    └── ach/
-        └── SKILL.md            # In-chat agent skill definition
+├── ach/
+│   ├── adapters/           # antigravity, claude_code, codex, gemini_cli, aider
+│   ├── cli.py              # CLI parser & subcommand dispatch
+│   ├── completions.py      # bash / zsh / fish / pwsh completion generator
+│   ├── config.py           # Workspace, path, and config resolution
+│   ├── context.py          # Token-budgeted context exporter
+│   ├── crypto.py           # Optional SQLCipher + OS keyring encryption
+│   ├── db.py               # SQLite WAL + FTS5 engine
+│   ├── lifecycle.py        # init, doctor, backup, reindex, prune, stats, sync
+│   ├── locking.py          # Cross-platform advisory FileLock
+│   ├── mcp_server.py       # Localhost-only JSON-RPC 2.0 MCP server
+│   ├── ops.py              # Purge, transplant, export, resume
+│   ├── profiles.py         # Multi-account profile isolation (profiles.toml)
+│   ├── redactor.py         # 3-stage pre-index secret redactor
+│   ├── sync.py             # Antigravity transcript & summary sync
+│   ├── sync_remote.py      # HLC tombstone delta sync
+│   ├── tui.py              # Split-pane fuzzy TUI + classic menu fallback
+│   └── watcher.py          # Background transcript watcher daemon
+├── docs/                   # GitHub Pages landing page (index.html, SEO)
+├── skills/ach/SKILL.md     # Antigravity in-chat skill definition
+├── tests/                  # 65 unit & regression tests
+├── ach.py                  # Thin script shim
+├── get.sh / get.ps1        # One-line installers
+├── pyproject.toml          # Zero-dep package manifest + optional extras
+└── SPEC.md                 # Canonical v3 architecture specification
 ```
-
-Runtime storage paths:
-- `.agents/sessionlist_data/history.db`: SQLite WAL database + `sessions_fts` FTS5 index.
-- `.agents/sessionlist_data/history.lock`: Kernel `flock` mutex for safe concurrent writes.
-- `.agents/exported_chats/`: Destination for exported Markdown transcripts (`*.md`).
-- `~/.local/bin/`: User launchers (`ach`, `ach-h`, `ach-m`).
-
----
-
-## Uninstall
-
-**macOS / Linux / BSD:**
-```sh
-curl -fsSL https://raw.githubusercontent.com/AshraArc/ach-cli/main/uninstall.sh | sh
-```
-
-**Windows (PowerShell):**
-```powershell
-irm https://raw.githubusercontent.com/AshraArc/ach-cli/main/uninstall.ps1 | iex
-```
-
-Or run `ach --uninstall`, `./uninstall.sh`, or `.\uninstall.ps1` from the repository root.
 
 ---
 
