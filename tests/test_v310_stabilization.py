@@ -175,6 +175,40 @@ class TestV310Stabilization(unittest.TestCase):
         with self.assertRaises(ValueError):
             sync_remote_dir(remote_dir, sess_b, profile_id="default", device_id="devB", push=False, pull=True, db_path=self.db_path)
 
+    def test_consecutive_remote_pushes_verify_chain(self):
+        remote_dir = os.path.join(self.tmpdir.name, "remote_multi")
+        db.init_db(db_path=self.db_path)
+        sess_1 = [{"id": "m-1", "title": "First", "mtime": 100.0, "msgs": 1, "cli_id": "codex"}]
+        sess_2 = [{"id": "m-2", "title": "Second", "mtime": 200.0, "msgs": 2, "cli_id": "codex"}]
+
+        r1 = sync_remote_dir(remote_dir, sess_1, profile_id="default", device_id="devA", push=True, pull=False, db_path=self.db_path)
+        r2 = sync_remote_dir(remote_dir, sess_2, profile_id="default", device_id="devA", push=True, pull=False, db_path=self.db_path)
+        self.assertTrue(os.path.isfile(r1["pushed_path"]))
+        self.assertTrue(os.path.isfile(r2["pushed_path"]))
+
+        # Pulling from devB must verify seq 1 -> seq 2 chain cleanly
+        rb = sync_remote_dir(remote_dir, [], profile_id="default", device_id="devB", push=False, pull=True, db_path=self.db_path)
+        self.assertEqual(rb["pulled"], 2)
+        self.assertIn("devA", rb["devices_pulled"])
+
+    def test_cli_sync_remote_integration(self):
+        remote_dir = os.path.join(self.tmpdir.name, "remote_cli")
+        db.init_db(db_path=self.db_path)
+        db.write_session(
+            {"id": "cli-sync-1", "title": "CLI Remote", "mtime": 500.0, "msgs": 2, "cli_id": "claude-code"},
+            db_path=self.db_path,
+        )
+        with patch("ach.cli.sync_adapters", return_value={"synced": 1, "adapters_run": ["claude-code"], "errors": []}):
+            res = cli.main(["sync", "--remote", "--remote-dir", remote_dir])
+            self.assertIsNone(res)
+        # Ensure at least one envelope JSON file was written
+        found = []
+        for root, _, files in os.walk(remote_dir):
+            for fn in files:
+                if fn.endswith(".envelope.json"):
+                    found.append(os.path.join(root, fn))
+        self.assertEqual(len(found), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

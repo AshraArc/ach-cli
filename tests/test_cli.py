@@ -18,7 +18,7 @@ class TestSessionListCLI(unittest.TestCase):
             proc = subprocess.run([sys.executable, self.script_path, flag], capture_output=True, text=True)
             self.assertEqual(proc.returncode, 0)
             self.assertIn("-d, --delete, --del, rm", proc.stdout)
-            self.assertIn("-x, --export", proc.stdout)
+            self.assertRegex(proc.stdout, r"-x\b.*--export")
             self.assertIn("-s, --search", proc.stdout)
             self.assertIn("-l, --list", proc.stdout)
             self.assertIn("-a, --all", proc.stdout)

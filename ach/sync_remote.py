@@ -246,7 +246,7 @@ def sync_remote_dir(
             with open(existing_files[-1], "r", encoding="utf-8") as f:
                 last_env = json.load(f)
             prev_seq = int(last_env.get("device_seq", 0))
-            prev_hash = _hash_envelope(last_env)
+            prev_hash = str(last_env.get("envelope_hash") or "GENESIS")
         next_seq = prev_seq + 1
         env = build_delta_envelope(
             profile_id=profile_id,

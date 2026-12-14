@@ -868,6 +868,7 @@ def run_fuzzy_tui(sessions=None, fallback_fn=None):
             _safe_addnstr(stdscr, 1, 0, col_hdr, layout["left_width"] - 1, curses.A_DIM)
             _safe_addnstr(stdscr, 2, 0, "-" * max(1, width - 1), width - 1)
 
+            has_multi_cli = len({s.get("cli_id") or "antigravity" for s in all_sessions}) > 1
             visible_slice = filtered[scroll_offset : scroll_offset + layout["list_rows"]]
             for view_idx, sess in enumerate(visible_slice):
                 actual_idx = scroll_offset + view_idx
@@ -878,7 +879,8 @@ def run_fuzzy_tui(sessions=None, fallback_fn=None):
                 ws_raw = sess.get("workspace", "")
                 ws_lbl = _safe_truncate(os.path.basename(ws_raw.rstrip("/\\")) if ws_raw else "-", 14)
                 title = sess.get("title", "Untitled")
-                label = f"{marker} {actual_idx + 1:<3} {t_lbl:<13} {steps:<5} {grp:<10} {ws_lbl:<14} {title}"
+                badge = f"{_cli_badge(sess.get('cli_id'))} " if has_multi_cli else ""
+                label = f"{marker} {actual_idx + 1:<3} {t_lbl:<13} {steps:<5} {grp:<10} {ws_lbl:<14} {badge}{title}"
                 attr = curses.A_REVERSE if actual_idx == selected else 0
                 _safe_addnstr(stdscr, 3 + view_idx, 0, label, layout["left_width"] - 1, attr)
 
@@ -965,7 +967,7 @@ def run_fuzzy_tui(sessions=None, fallback_fn=None):
             return fallback_fn()
         return run_tui()
     if chosen_id:
-        chosen_sess = next((s for s in rows if s.get("id") == chosen_id), None)
+        chosen_sess = next((s for s in all_sessions if s.get("id") == chosen_id), None)
         resume_chat(
             chosen_id,
             cli_id=chosen_sess.get("cli_id") if chosen_sess else None,

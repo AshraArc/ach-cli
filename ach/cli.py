@@ -421,6 +421,7 @@ def main(argv=None):
                 if not remote_dir:
                     print("Note: Remote delta sync skipped (set --remote-dir or ACH_REMOTE_DIR to enable).", file=sys.stderr)
                 else:
+                    from .db import read_sessions
                     from .sync_remote import sync_remote_dir
 
                     do_push = ns.push or (not ns.pull)
@@ -428,7 +429,7 @@ def main(argv=None):
                     try:
                         r_res = sync_remote_dir(
                             remote_dir,
-                            get_all_chats(),
+                            read_sessions(),
                             push=do_push,
                             pull=do_pull,
                         )
