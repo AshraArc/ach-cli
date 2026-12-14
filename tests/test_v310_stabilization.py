@@ -1,0 +1,180 @@
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from ach import cli, config, db, ops
+from ach.adapters import (
+    AntigravityAdapter,
+    ClaudeCodeAdapter,
+    CodexAdapter,
+    GeminiCliAdapter,
+    list_adapters,
+)
+from ach.sync_remote import sync_remote_dir
+
+
+class TestV310Stabilization(unittest.TestCase):
+    def setUp(self):
+        self.orig_cwd = os.getcwd()
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.tmpdir.name, "history.db")
+        self.orig_db = config.HISTORY_DB
+        config.HISTORY_DB = self.db_path
+
+    def tearDown(self):
+        os.chdir(self.orig_cwd)
+        config.HISTORY_DB = self.orig_db
+        self.tmpdir.cleanup()
+
+    def test_shim_and_module_entrypoints(self):
+        repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        ach_py = os.path.join(repo_root, "ach.py")
+        for cmd in ([sys.executable, ach_py, "--version"], [sys.executable, "-m", "ach", "--version"]):
+            res = subprocess.run(cmd, cwd=repo_root, capture_output=True, text=True, check=True)
+            self.assertIn("3.1.0", res.stdout)
+
+        doc = subprocess.run(
+            [sys.executable, ach_py, "doctor", "--json"],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        data = json.loads(doc.stdout)
+        self.assertIn("sqlite_version", data)
+
+    def test_schema_migration_preserves_sessions_and_groups(self):
+        conn = sqlite3.connect(self.db_path)
+        conn.execute(
+            """
+            CREATE TABLE sessions (
+                conversation_id TEXT PRIMARY KEY,
+                timestamp TEXT NOT NULL,
+                relative_time TEXT,
+                title TEXT NOT NULL DEFAULT '',
+                group_name TEXT NOT NULL DEFAULT '',
+                workspace TEXT NOT NULL DEFAULT '',
+                step_count INTEGER NOT NULL DEFAULT 0,
+                last_modified_time REAL NOT NULL DEFAULT 0.0
+            );
+            """
+        )
+        conn.execute(
+            "INSERT INTO sessions VALUES ('s1', '2026-01-01T00:00:00', 'Today', 'Old Chat', 'MyGroup', '/tmp/ws', 3, 100.0);"
+        )
+        conn.execute("PRAGMA user_version = 2;")
+        conn.commit()
+        conn.close()
+
+        db.init_db(db_path=self.db_path)
+        rows = db.read_sessions(db_path=self.db_path)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["group"], "MyGroup")
+        self.assertEqual(rows[0]["cli_id"], "antigravity")
+        self.assertEqual(rows[0]["source_path"], "")
+
+        # Upsert with default group should not clobber MyGroup
+        db.write_session(
+            {"id": "s1", "title": "Old Chat", "group": "General", "workspace": "/tmp/ws", "mtime": 101.0, "msgs": 4},
+            db_path=self.db_path,
+        )
+        rows2 = db.read_sessions(db_path=self.db_path)
+        self.assertEqual(rows2[0]["group"], "MyGroup")
+
+    def test_multi_cli_resume_chat_dispatch(self):
+        ws = os.path.join(self.tmpdir.name, "ws")
+        os.makedirs(ws, exist_ok=True)
+        db.init_db(db_path=self.db_path)
+        cases = [
+            ("c-claude", "claude-code", ["claude", "--resume", "c-claude"]),
+            ("c-codex", "codex", ["codex", "resume", "c-codex"]),
+            ("c-gemini", "gemini-cli", ["gemini", "--resume", "c-gemini"]),
+            ("c-aider", "aider", ["aider", "--restore-chat-history"]),
+            ("c-agy", "antigravity", ["agy", "--conversation", "c-agy"]),
+        ]
+        for cid, cli_id, expected_cmd in cases:
+            db.write_session(
+                {"id": cid, "cli_id": cli_id, "workspace": ws, "title": cid, "mtime": 100.0, "msgs": 1},
+                db_path=self.db_path,
+            )
+            with patch("ach.ops._exec_cli") as mock_exec, patch("ach.ops.detect_cli_command", return_value="agy"):
+                ops.resume_chat(cid)
+                mock_exec.assert_called_once()
+                self.assertEqual(mock_exec.call_args[0][0], expected_cmd)
+
+    def test_context_hydration_and_git_drift(self):
+        src = os.path.join(self.tmpdir.name, "cc-1.jsonl")
+        with open(src, "w", encoding="utf-8") as f:
+            f.write(json.dumps({"type": "user", "message": {"role": "user", "content": "Fix auth bug"}}) + "\n")
+            f.write(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": "Done."}}) + "\n")
+
+        db.init_db(db_path=self.db_path)
+        db.write_session(
+            {
+                "id": "cc-1",
+                "cli_id": "claude-code",
+                "source_path": src,
+                "workspace": self.tmpdir.name,
+                "title": "Auth Fix",
+                "mtime": 200.0,
+                "msgs": 2,
+                "content": "fallback content",
+            },
+            db_path=self.db_path,
+        )
+
+        with patch("ach.cli.get_all_chats", return_value=db.read_sessions(db_path=self.db_path)), patch(
+            "ach.cli.format_context", wraps=cli.format_context
+        ) as mock_fmt:
+            res = cli.main(["context", "cc-1", "--max-tokens", "500"])
+            self.assertIsNone(res)
+            self.assertTrue(mock_fmt.call_args.kwargs.get("check_git"))
+            self.assertTrue(mock_fmt.call_args.args[0].get("turns"))
+
+        with patch("ach.cli.get_all_chats", return_value=db.read_sessions(db_path=self.db_path)), patch(
+            "ach.cli.format_context", wraps=cli.format_context
+        ) as mock_fmt_no:
+            res = cli.main(["context", "cc-1", "--no-git"])
+            self.assertIsNone(res)
+            self.assertFalse(mock_fmt_no.call_args.kwargs.get("check_git"))
+
+    def test_watch_roots_multi_cli(self):
+        cc_proj = os.path.join(self.tmpdir.name, "claude", "projects")
+        os.makedirs(cc_proj, exist_ok=True)
+        roots = ClaudeCodeAdapter().watch_roots({"cli_env": {"CLAUDE_CONFIG_DIR": os.path.join(self.tmpdir.name, "claude")}})
+        self.assertEqual(roots, [cc_proj])
+        self.assertGreaterEqual(len(list_adapters()), 5)
+
+    def test_bidirectional_sync_remote_and_tamper_rejection(self):
+        remote_dir = os.path.join(self.tmpdir.name, "remote")
+        db.init_db(db_path=self.db_path)
+        sess_a = [{"id": "s-a", "title": "From A", "mtime": 300.0, "msgs": 2, "cli_id": "claude-code"}]
+        sess_b = [{"id": "s-b", "title": "From B", "mtime": 400.0, "msgs": 3, "cli_id": "codex"}]
+
+        # Device A pushes
+        res_a = sync_remote_dir(remote_dir, sess_a, profile_id="default", device_id="devA", push=True, pull=False, db_path=self.db_path)
+        self.assertTrue(os.path.isfile(res_a["pushed_path"]))
+
+        # Device B pushes and pulls A
+        res_b = sync_remote_dir(remote_dir, sess_b, profile_id="default", device_id="devB", push=True, pull=True, db_path=self.db_path)
+        self.assertEqual(res_b["pulled"], 1)
+        self.assertIn("devA", res_b["devices_pulled"])
+
+        # Tampering with devA envelope fails closed
+        with open(res_a["pushed_path"], "r", encoding="utf-8") as f:
+            env = json.load(f)
+        env["profile_id"] = "evil-profile"
+        with open(res_a["pushed_path"], "w", encoding="utf-8") as f:
+            json.dump(env, f)
+
+        with self.assertRaises(ValueError):
+            sync_remote_dir(remote_dir, sess_b, profile_id="default", device_id="devB", push=False, pull=True, db_path=self.db_path)
+
+
+if __name__ == "__main__":
+    unittest.main()

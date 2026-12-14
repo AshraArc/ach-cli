@@ -13,6 +13,12 @@ class CodexAdapter(BaseAdapter):
     cli_id = "codex"
     capabilities = AdapterCapabilities(can_resume=True, can_delete=False, can_transplant=False)
 
+    def watch_roots(self, profile: Optional[Dict] = None) -> List[str]:
+        env = (profile or {}).get("cli_env", {})
+        base = env.get("CODEX_HOME") or os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
+        sessions_dir = os.path.join(base, "sessions")
+        return [sessions_dir] if os.path.isdir(sessions_dir) else []
+
     def detect_sources(self, profile: Optional[Dict] = None) -> List[str]:
         env = (profile or {}).get("cli_env", {})
         base = env.get("CODEX_HOME") or os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")

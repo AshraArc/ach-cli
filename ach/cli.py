@@ -39,7 +39,7 @@ from .sync_remote import export_delta
 from .tui import list_groups_cli, run_fuzzy_tui, run_tui, uninstall_ach
 from .watcher import PIDFile, TranscriptWatcher
 
-VERSION = "3.0.0"
+VERSION = "3.1.0"
 
 
 def _positive_float(value: str) -> float:
@@ -62,6 +62,7 @@ def _serialize_chat(c):
         "mtime": c.get("mtime", 0.0),
         "timestamp": c.get("timestamp", ""),
         "relative_time": c.get("time_label") or c.get("relative_time", ""),
+        "cli_id": c.get("cli_id", "antigravity"),
         "snippet": c.get("snippet", ""),
     }
 
@@ -336,12 +337,17 @@ def main(argv=None):
             _handle_update()
             return
         if cmd == "context":
-            setup_logging("--verbose" in raw_argv)
-            ctx_args = [a for a in raw_argv[1:] if a != "--verbose"]
-            if not ctx_args:
-                print("Usage: ach context <id|num>", file=sys.stderr)
-                sys.exit(2)
-            target_id = ctx_args[0]
+            p = argparse.ArgumentParser(prog="ach context")
+            p.add_argument("target", help="Chat ID prefix or list number")
+            p.add_argument("--max-tokens", type=int, default=2000)
+            p.add_argument("--max-chars", type=int, default=None)
+            p.add_argument("--include-tools", action="store_true")
+            p.add_argument("--no-git", action="store_true")
+            p.add_argument("--no-redact", action="store_true")
+            p.add_argument("--verbose", action="store_true")
+            ns = p.parse_args(raw_argv[1:])
+            setup_logging(ns.verbose)
+            target_id = ns.target
             chats = get_all_chats()
             target = None
             if target_id.isdigit():
@@ -355,21 +361,52 @@ def main(argv=None):
             if not target:
                 print(f"Error: No chat found matching '{target_id}'.", file=sys.stderr)
                 sys.exit(1)
-            conn = get_db_connection(read_only=True)
-            try:
-                row = conn.execute(
-                    "SELECT content FROM sessions_fts WHERE conversation_id = ?;", (target["id"],)
-                ).fetchone()
-                if row and row["content"]:
-                    target["content"] = row["content"]
-            finally:
-                conn.close()
-            print(format_context(target, check_git=False))
+
+            source_path = target.get("source_path") or ""
+            cli_id = target.get("cli_id") or "antigravity"
+            hydrated_turns = False
+            if source_path and os.path.exists(source_path):
+                try:
+                    from .adapters import get_adapter
+
+                    adapter = get_adapter(cli_id)
+                    if adapter is not None:
+                        parsed = adapter.parse(source_path)
+                        if parsed and parsed.turns:
+                            target["turns"] = parsed.turns
+                            hydrated_turns = True
+                except Exception:
+                    pass
+
+            if not hydrated_turns:
+                conn = get_db_connection(read_only=True)
+                try:
+                    row = conn.execute(
+                        "SELECT content FROM sessions_fts WHERE conversation_id = ?;", (target["id"],)
+                    ).fetchone()
+                    if row and row["content"]:
+                        target["content"] = row["content"]
+                finally:
+                    conn.close()
+
+            print(
+                format_context(
+                    target,
+                    max_tokens=ns.max_tokens,
+                    max_chars=ns.max_chars,
+                    include_tools=ns.include_tools,
+                    check_git=not ns.no_git,
+                    redact=not ns.no_redact,
+                )
+            )
             return
         if cmd == "sync":
             p = argparse.ArgumentParser(prog="ach sync")
             p.add_argument("--cli", dest="cli_filter", default=None)
             p.add_argument("--remote", action="store_true")
+            p.add_argument("--remote-dir", dest="remote_dir", default=None)
+            p.add_argument("--push", action="store_true")
+            p.add_argument("--pull", action="store_true")
             p.add_argument("--verbose", action="store_true")
             ns = p.parse_args(raw_argv[1:])
             setup_logging(ns.verbose)
@@ -379,14 +416,29 @@ def main(argv=None):
                 print(f"Error: {exc}", file=sys.stderr)
                 sys.exit(2)
             print(f"✔ Synced {res['synced']} session(s) across {', '.join(res['adapters_run'])}.")
-            if ns.remote:
-                remote_dir = os.environ.get("ACH_REMOTE_DIR", "").strip()
+            if ns.remote or ns.push or ns.pull or ns.remote_dir:
+                remote_dir = (ns.remote_dir or os.environ.get("ACH_REMOTE_DIR", "")).strip()
                 if not remote_dir:
-                    print("Note: Remote delta sync skipped (set ACH_REMOTE_DIR to enable).", file=sys.stderr)
+                    print("Note: Remote delta sync skipped (set --remote-dir or ACH_REMOTE_DIR to enable).", file=sys.stderr)
                 else:
-                    delta_out = os.path.join(os.path.expanduser(remote_dir), "delta.jsonl")
-                    written = export_delta(get_all_chats(), delta_out)
-                    print(f"✔ Exported {written} session(s) to remote delta: {delta_out}")
+                    from .sync_remote import sync_remote_dir
+
+                    do_push = ns.push or (not ns.pull)
+                    do_pull = ns.pull or (not ns.push)
+                    try:
+                        r_res = sync_remote_dir(
+                            remote_dir,
+                            get_all_chats(),
+                            push=do_push,
+                            pull=do_pull,
+                        )
+                    except ValueError as exc:
+                        print(f"Error: Remote delta verification failed: {exc}", file=sys.stderr)
+                        sys.exit(2)
+                    if r_res["pushed_path"]:
+                        print(f"✔ Pushed hash-chained envelope: {r_res['pushed_path']}")
+                    if do_pull:
+                        print(f"✔ Pulled {r_res['pulled']} updated session(s) from {len(r_res['devices_pulled'])} device(s).")
             return
         if cmd == "mcp":
             p = argparse.ArgumentParser(prog="ach mcp")
@@ -422,7 +474,17 @@ def main(argv=None):
                 if pf.is_running():
                     print(f"Watcher is already running (PID {pf.read()}).")
                     return
-                watcher = TranscriptWatcher([config.BRAIN_DIR], on_change=lambda _p: sync_adapters(), pid_file=pid_path)
+                from .adapters import list_adapters
+
+                watch_dirs = []
+                for adapter in list_adapters():
+                    for r in adapter.watch_roots():
+                        if r and os.path.isdir(r) and r not in watch_dirs:
+                            watch_dirs.append(r)
+                if not watch_dirs:
+                    watch_dirs = [config.BRAIN_DIR]
+                print(f"Watching {len(watch_dirs)} root(s): {', '.join(watch_dirs)}")
+                watcher = TranscriptWatcher(watch_dirs, on_change=lambda _p: sync_adapters(), pid_file=pid_path)
                 watcher.start(blocking=True)
             else:
                 print("Usage: ach watch [start|stop|status]", file=sys.stderr)

@@ -13,6 +13,11 @@ class AntigravityAdapter(BaseAdapter):
     cli_id = "antigravity"
     capabilities = AdapterCapabilities(can_resume=True, can_delete=True, can_transplant=True)
 
+    def watch_roots(self, profile: Optional[Dict] = None) -> List[str]:
+        env = (profile or {}).get("cli_env", {})
+        brain_dir = env.get("AGY_BRAIN_DIR") or os.environ.get("AGY_BRAIN_DIR") or os.path.expanduser("~/.gemini/antigravity-cli/brain")
+        return [brain_dir] if os.path.isdir(brain_dir) else []
+
     def detect_sources(self, profile: Optional[Dict] = None) -> List[str]:
         env = (profile or {}).get("cli_env", {})
         brain_dir = env.get("AGY_BRAIN_DIR") or os.environ.get("AGY_BRAIN_DIR") or os.path.expanduser("~/.gemini/antigravity-cli/brain")

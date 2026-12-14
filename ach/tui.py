@@ -582,7 +582,8 @@ def all_chats_view():
                 print("Invalid chat numbers. Usage: d 1,2,4 or d 1-3")
                 input("Press Enter...")
         elif cmd.isdigit() and 1 <= int(cmd) <= len(chats):
-            resume_chat(chats[int(cmd) - 1]["id"])
+            sel_chat = chats[int(cmd) - 1]
+            resume_chat(sel_chat["id"], cli_id=sel_chat.get("cli_id"), workspace=sel_chat.get("workspace"))
 
 
 def list_groups_cli(interactive=False):
@@ -616,7 +617,8 @@ def list_groups_cli(interactive=False):
             print("\nCmds: <num> resume | Enter/Esc/b back to groups")
             sub = get_prompt_input("Select > ").strip()
             if sub.isdigit() and 1 <= int(sub) <= len(clist):
-                resume_chat(clist[int(sub) - 1]["id"])
+                sel_chat = clist[int(sub) - 1]
+                resume_chat(sel_chat["id"], cli_id=sel_chat.get("cli_id"), workspace=sel_chat.get("workspace"))
                 return
         elif cmd.lower().startswith("m ") or cmd.lower() == "m":
             part = cmd[2:].strip() if len(cmd) > 1 else ""
@@ -636,6 +638,19 @@ def list_groups_cli(interactive=False):
                     except Exception as e:
                         print(f"\n❌ Error moving group: {e}")
                     time.sleep(1.2)
+
+
+_CLI_BADGES = {
+    "antigravity": "agy",
+    "claude-code": "claude",
+    "codex": "codex",
+    "gemini-cli": "gemini",
+    "aider": "aider",
+}
+
+
+def _cli_badge(cli_id):
+    return f"[{_CLI_BADGES.get(cli_id or 'antigravity', cli_id or 'agy')}]"
 
 
 def run_tui():
@@ -674,7 +689,8 @@ def run_tui():
                             if q.lower() in c["title"].lower() or q.lower() in c["group"].lower() or q.lower() in c["time_label"].lower()
                         ]
                     if 1 <= int(sub) <= len(matched):
-                        resume_chat(matched[int(sub) - 1]["id"])
+                        sel_chat = matched[int(sub) - 1]
+                        resume_chat(sel_chat["id"], cli_id=sel_chat.get("cli_id"), workspace=sel_chat.get("workspace"))
                         break
         elif choice == "3":
             list_groups_cli(interactive=True)
@@ -949,5 +965,10 @@ def run_fuzzy_tui(sessions=None, fallback_fn=None):
             return fallback_fn()
         return run_tui()
     if chosen_id:
-        resume_chat(chosen_id)
+        chosen_sess = next((s for s in rows if s.get("id") == chosen_id), None)
+        resume_chat(
+            chosen_id,
+            cli_id=chosen_sess.get("cli_id") if chosen_sess else None,
+            workspace=chosen_sess.get("workspace") if chosen_sess else None,
+        )
     return chosen_id

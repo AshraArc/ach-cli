@@ -13,6 +13,12 @@ class ClaudeCodeAdapter(BaseAdapter):
     cli_id = "claude-code"
     capabilities = AdapterCapabilities(can_resume=True, can_delete=False, can_transplant=False)
 
+    def watch_roots(self, profile: Optional[Dict] = None) -> List[str]:
+        env = (profile or {}).get("cli_env", {})
+        base = env.get("CLAUDE_CONFIG_DIR") or os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+        proj_dir = os.path.join(base, "projects")
+        return [proj_dir] if os.path.isdir(proj_dir) else []
+
     def detect_sources(self, profile: Optional[Dict] = None) -> List[str]:
         env = (profile or {}).get("cli_env", {})
         base = env.get("CLAUDE_CONFIG_DIR") or os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")

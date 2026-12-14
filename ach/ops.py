@@ -549,23 +549,35 @@ def do_export_chats(targets):
     return exported_count, export_dir
 
 
-def _exec_agy(extra_args):
-    """Clean process hand-off: subprocess.run on Windows, os.execvp on POSIX."""
-    cli_cmd = detect_cli_command()
-    parts = cli_cmd.split() + extra_args
-    binary = parts[0]
-    resolved_bin = shutil.which(binary) if not os.path.isabs(binary) else binary
-    if sys.platform != "win32" and resolved_bin and hasattr(os, "execvp"):
+def _exec_cli(argv):
+    """Clean process hand-off for any CLI: os.execvp on POSIX, subprocess.run on Windows."""
+    if not argv:
+        return
+    binary = argv[0]
+    resolved_bin = binary if os.path.isabs(binary) and os.path.exists(binary) else shutil.which(binary)
+    if not resolved_bin:
+        print(f"CLI binary '{binary}' not found in PATH.")
+        print(f"Command that would have been executed: {' '.join(argv)}")
+        sys.exit(127)
+    if sys.platform != "win32" and hasattr(os, "execvp"):
         try:
-            os.execvp(resolved_bin, [resolved_bin] + parts[1:])
+            os.execvp(resolved_bin, [resolved_bin] + list(argv[1:]))
         except Exception:
             pass
     try:
-        res = subprocess.run([resolved_bin or binary] + parts[1:])
+        res = subprocess.run([resolved_bin] + list(argv[1:]))
         rc = res.returncode
     except FileNotFoundError:
+        print(f"CLI binary '{binary}' not found in PATH.")
+        print(f"Command that would have been executed: {' '.join(argv)}")
         rc = 127
     sys.exit(rc or 0)
+
+
+def _exec_agy(extra_args):
+    """Clean process hand-off for Antigravity CLI."""
+    cli_cmd = detect_cli_command()
+    _exec_cli(cli_cmd.split() + list(extra_args))
 
 
 def search_chats_cli(query):
@@ -582,8 +594,19 @@ def search_chats_cli(query):
     return matched
 
 
-def resume_chat(cid):
-    ws = resolve_workspace(cid)
+def resume_chat(cid, cli_id=None, workspace=None):
+    from .adapters import NormalizedSession, get_adapter
+    from .db import read_sessions
+
+    record = None
+    if cli_id is None or workspace is None:
+        for s in read_sessions():
+            if s.get("id") == cid:
+                record = s
+                break
+
+    eff_cli = cli_id or (record.get("cli_id") if record else None) or "antigravity"
+    ws = workspace or (record.get("workspace") if record else None) or resolve_workspace(cid)
     if not ws:
         print("\nOriginal folder of this chat is unknown.")
         ans = input(f"Folder to resume in [{os.getcwd()}]: ").strip()
@@ -600,4 +623,20 @@ def resume_chat(cid):
     sys.stdout.write("\033[H\033[2J\033[3J")
     sys.stdout.flush()
     print(f"Resuming in {ws} ...")
+
+    adapter = get_adapter(eff_cli)
+    if adapter is not None and adapter.capabilities.can_resume:
+        sess = NormalizedSession(
+            uid=f"{adapter.cli_id}:{cid}",
+            cli_id=adapter.cli_id,
+            native_id=cid,
+            profile_id="default",
+            title=(record.get("title") if record else "") or "",
+            workspace_path=ws,
+            source_path=(record.get("source_path") if record else "") or "",
+        )
+        cmd = adapter.resume_cmd(sess)
+        if cmd:
+            _exec_cli(cmd)
+            return
     _exec_agy(["--conversation", cid])

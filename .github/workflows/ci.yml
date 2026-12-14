@@ -30,5 +30,9 @@ jobs:
 
       - name: Test CLI Lifecycle Flags
         run: |
+          python -m ach --help
+          python -m ach --version
+          python -m ach doctor --json
+          python -m ach stats --json
           python ach.py --help
           python ach.py --version

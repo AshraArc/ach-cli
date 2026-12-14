@@ -1,13 +1,15 @@
 # Ach!
 
-**Archive Chat History** — Multi-CLI, multi-profile, local-first AI session history manager (`ach`).
+**Archive Chat History** — Zero-dependency, secret-safe session memory, fuzzy TUI, context handoff, and single-profile MCP server for **Claude Code, Codex, Gemini CLI, Antigravity, and Aider**.
 
-[![Release](https://img.shields.io/badge/version-3.0.0-blue.svg)](https://github.com/AshraArc/ach-cli/releases)
+[![Release](https://img.shields.io/badge/version-3.1.0-blue.svg)](https://github.com/AshraArc/ach-cli/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Engine](https://img.shields.io/badge/search-SQLite%20FTS5-orange.svg)](#architecture)
 [![Deps](https://img.shields.io/badge/required%20deps-0-brightgreen.svg)](#installation)
 
-`Ach!` (`ach`) indexes and searches AI coding sessions across **Antigravity, Claude Code, Codex, Gemini CLI, and Aider** in a single local SQLite WAL + FTS5 database—with pre-index secret redaction, a split-pane fuzzy TUI, multi-account profile isolation, an optional local MCP server, and zero required external dependencies.
+<!-- TODO: Add VHS/asciinema demo GIF here -->
+
+`Ach!` (`ach`) indexes and searches AI coding sessions across **Claude Code, Codex, Gemini CLI, Antigravity, and Aider** in a single local SQLite WAL + FTS5 database—with pre-index secret redaction, a split-pane fuzzy TUI, git-drift-aware context handoff (`ach context`), multi-account profile isolation, a single-profile local MCP server (`ach mcp`), and zero required external dependencies.
 
 ---
 

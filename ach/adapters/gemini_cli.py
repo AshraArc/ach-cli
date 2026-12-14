@@ -13,6 +13,12 @@ class GeminiCliAdapter(BaseAdapter):
     cli_id = "gemini-cli"
     capabilities = AdapterCapabilities(can_resume=True, can_delete=False, can_transplant=False)
 
+    def watch_roots(self, profile: Optional[Dict] = None) -> List[str]:
+        env = (profile or {}).get("cli_env", {})
+        base = env.get("GEMINI_CLI_HOME") or os.path.expanduser("~/.gemini")
+        tmp_dir = os.path.join(base, "tmp")
+        return [tmp_dir] if os.path.isdir(tmp_dir) else []
+
     def detect_sources(self, profile: Optional[Dict] = None) -> List[str]:
         env = (profile or {}).get("cli_env", {})
         base = env.get("GEMINI_CLI_HOME") or os.path.expanduser("~/.gemini")

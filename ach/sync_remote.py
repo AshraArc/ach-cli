@@ -213,6 +213,92 @@ def merge_sessions(
     return merged
 
 
+def sync_remote_dir(
+    remote_dir: str,
+    local_sessions: List[Dict[str, Any]],
+    profile_id: str = "default",
+    device_id: Optional[str] = None,
+    push: bool = True,
+    pull: bool = True,
+    db_path: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Bidirectional hash-chained envelope sync against a shared directory."""
+    import glob
+    import re
+    import socket
+    from .db import is_session_deleted, write_session
+
+    root = os.path.expanduser(remote_dir)
+    os.makedirs(root, exist_ok=True)
+    dev = re.sub(r"[^A-Za-z0-9_.-]+", "_", device_id or socket.gethostname() or "local")
+
+    pushed_path = None
+    pulled_count = 0
+    devices_pulled: List[str] = []
+
+    if push:
+        dev_dir = os.path.join(root, dev)
+        os.makedirs(dev_dir, exist_ok=True)
+        existing_files = sorted(glob.glob(os.path.join(dev_dir, "*.envelope.json")))
+        prev_seq = 0
+        prev_hash = "GENESIS"
+        if existing_files:
+            with open(existing_files[-1], "r", encoding="utf-8") as f:
+                last_env = json.load(f)
+            prev_seq = int(last_env.get("device_seq", 0))
+            prev_hash = _hash_envelope(last_env)
+        next_seq = prev_seq + 1
+        env = build_delta_envelope(
+            profile_id=profile_id,
+            device_id=dev,
+            device_seq=next_seq,
+            prev_hash=prev_hash,
+            ops=local_sessions,
+        )
+        pushed_path = os.path.join(dev_dir, f"{next_seq:06d}.envelope.json")
+        with open(pushed_path, "w", encoding="utf-8") as f:
+            json.dump(env, f, ensure_ascii=False, indent=2)
+
+    if pull:
+        remote_ops: List[Dict[str, Any]] = []
+        for entry in sorted(os.listdir(root)):
+            if entry == dev:
+                continue
+            other_dir = os.path.join(root, entry)
+            if not os.path.isdir(other_dir):
+                continue
+            env_files = sorted(glob.glob(os.path.join(other_dir, "*.envelope.json")))
+            if not env_files:
+                continue
+            envelopes = []
+            for ef in env_files:
+                with open(ef, "r", encoding="utf-8") as f:
+                    envelopes.append(json.load(f))
+            verify_delta_chain(envelopes, expected_profile_id=profile_id)
+            devices_pulled.append(entry)
+            for env in envelopes:
+                remote_ops.extend(env.get("ops", []))
+
+        if remote_ops:
+            merged_res = merge_sessions(local_sessions, remote_ops)
+            merged_list = list(merged_res.values()) if isinstance(merged_res, dict) else merged_res
+            local_by_id = {s.get("id"): s for s in local_sessions if s.get("id")}
+            for sess in merged_list:
+                sid = sess.get("id")
+                if not sid or is_session_deleted(sid, db_path=db_path):
+                    continue
+                if sid not in local_by_id or float(sess.get("mtime", 0.0)) > float(local_by_id[sid].get("mtime", 0.0)):
+                    write_session(sess, db_path=db_path)
+                    pulled_count += 1
+
+    return {
+        "device_id": dev,
+        "pushed_path": pushed_path,
+        "pulled": pulled_count,
+        "devices_pulled": devices_pulled,
+    }
+
+
 def is_age_available() -> bool:
     return shutil.which("age") is not None
 

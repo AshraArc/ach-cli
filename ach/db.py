@@ -10,7 +10,7 @@ from . import config
 from .config import get_relative_date_label, logger
 from .redactor import redact_secrets
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 def get_db_connection(db_path=None, read_only=False, encrypted=False, profile_id=None, key=None):
@@ -100,14 +100,24 @@ def init_db(conn=None, db_path=None):
                 group_name TEXT NOT NULL DEFAULT '',
                 workspace TEXT NOT NULL DEFAULT '',
                 step_count INTEGER NOT NULL DEFAULT 0,
-                last_modified_time REAL NOT NULL DEFAULT 0.0
+                last_modified_time REAL NOT NULL DEFAULT 0.0,
+                cli_id TEXT NOT NULL DEFAULT 'antigravity',
+                source_path TEXT NOT NULL DEFAULT ''
             );
 
             """)
+            existing_cols = {
+                row[1] for row in conn.execute("PRAGMA table_info(sessions);").fetchall()
+            }
+            if "cli_id" not in existing_cols:
+                conn.execute("ALTER TABLE sessions ADD COLUMN cli_id TEXT NOT NULL DEFAULT 'antigravity';")
+            if "source_path" not in existing_cols:
+                conn.execute("ALTER TABLE sessions ADD COLUMN source_path TEXT NOT NULL DEFAULT '';")
             conn.execute("CREATE TABLE IF NOT EXISTS deleted_sessions (conversation_id TEXT PRIMARY KEY, deleted_at REAL NOT NULL);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_mtime ON sessions(last_modified_time DESC);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_group ON sessions(group_name);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_title ON sessions(title);")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_cli ON sessions(cli_id);")
 
             conn.execute("""
             CREATE VIRTUAL TABLE IF NOT EXISTS sessions_fts USING fts5(
@@ -212,7 +222,7 @@ def read_sessions(db_path=None):
     try:
         cur = conn.cursor()
         rows = cur.execute("""
-            SELECT conversation_id, last_modified_time, step_count, group_name, title, workspace, timestamp, relative_time
+            SELECT conversation_id, last_modified_time, step_count, group_name, title, workspace, timestamp, relative_time, cli_id, source_path
             FROM sessions
             ORDER BY last_modified_time DESC;
         """).fetchall()
@@ -227,6 +237,8 @@ def read_sessions(db_path=None):
                 "workspace": r["workspace"] or "",
                 "timestamp": r["timestamp"] or "",
                 "relative_time": r["relative_time"] or "",
+                "cli_id": r["cli_id"] or "antigravity",
+                "source_path": r["source_path"] or "",
             })
     except Exception as exc:
         logger.debug("Failed to read sessions from %s: %s", path, exc)
@@ -250,6 +262,8 @@ def write_session(session_dict, db_path=None):
         group = session_dict.get("group", "General")
         title = session_dict.get("title", "Untitled Chat")
         ws = session_dict.get("workspace", "")
+        cli_id = session_dict.get("cli_id") or "antigravity"
+        source_path = session_dict.get("source_path") or ""
         dt = datetime.fromtimestamp(mtime)
         iso_time = dt.isoformat()
         rel_label = get_relative_date_label(dt, datetime.now())
@@ -257,13 +271,19 @@ def write_session(session_dict, db_path=None):
 
         with conn:
             conn.execute("BEGIN IMMEDIATE;")
+            existing = conn.execute(
+                "SELECT group_name FROM sessions WHERE conversation_id = ?;", (cid,)
+            ).fetchone()
+            if existing and existing["group_name"] and existing["group_name"] != "General":
+                if not group or group == "General":
+                    group = existing["group_name"]
             conn.execute(
                 """
                 INSERT OR REPLACE INTO sessions
-                (conversation_id, timestamp, relative_time, title, group_name, workspace, step_count, last_modified_time)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+                (conversation_id, timestamp, relative_time, title, group_name, workspace, step_count, last_modified_time, cli_id, source_path)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """,
-                (cid, iso_time, rel_label, title, group, ws, msgs, mtime),
+                (cid, iso_time, rel_label, title, group, ws, msgs, mtime, cli_id, source_path),
             )
             update_fts_entry(conn, cid, title, group, ws, content)
     finally:
@@ -303,7 +323,7 @@ def search_sessions_fts(query, db_path=None):
         rows = cur.execute(
             """
             SELECT s.conversation_id, s.last_modified_time, s.step_count, s.group_name,
-                   s.title, s.workspace, s.timestamp, s.relative_time,
+                   s.title, s.workspace, s.timestamp, s.relative_time, s.cli_id, s.source_path,
                    snippet(sessions_fts, 4, '[', ']', '...', 18) AS match_snippet
             FROM sessions_fts f
             JOIN sessions s ON f.conversation_id = s.conversation_id
@@ -325,6 +345,8 @@ def search_sessions_fts(query, db_path=None):
                 "workspace": r["workspace"] or "",
                 "timestamp": r["timestamp"] or "",
                 "relative_time": r["relative_time"] or "",
+                "cli_id": r["cli_id"] or "antigravity",
+                "source_path": r["source_path"] or "",
                 "snippet": r["match_snippet"] or "",
                 "dt": dt,
                 "time_label": get_relative_date_label(dt, now),

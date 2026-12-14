@@ -15,6 +15,15 @@ class AiderAdapter(BaseAdapter):
     cli_id = "aider"
     capabilities = AdapterCapabilities(can_resume=True, can_delete=False, can_transplant=False)
 
+    def watch_roots(self, profile: Optional[Dict] = None) -> List[str]:
+        roots = (profile or {}).get("root_paths") or []
+        found = []
+        for r in roots:
+            p = os.path.expanduser(r.rstrip("*").rstrip("/"))
+            if os.path.isdir(p):
+                found.append(p)
+        return sorted(set(found))
+
     def detect_sources(self, profile: Optional[Dict] = None) -> List[str]:
         roots = (profile or {}).get("root_paths") or [os.getcwd()]
         found = []

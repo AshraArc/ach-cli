@@ -56,9 +56,11 @@ def sync_adapters(
                             "id": sess.native_id,
                             "mtime": sess.updated_at or sess.source_mtime or time.time(),
                             "msgs": sess.turn_count,
-                            "group": f"cli:{sess.cli_id}",
+                            "group": os.path.basename(sess.workspace_path) if sess.workspace_path else "General",
                             "title": redact_secrets(sess.title),
                             "workspace": sess.workspace_path,
+                            "cli_id": sess.cli_id,
+                            "source_path": sess.source_path,
                             "content": redact_secrets(sess.full_text()),
                         },
                         db_path=target_db,
@@ -304,8 +306,7 @@ def compute_stats(db_path: Optional[str] = None, now_ts: Optional[float] = None)
 
     for s in sessions:
         total_msgs += int(s.get("msgs", 0))
-        grp = str(s.get("group") or "General")
-        cli_key = grp[4:] if grp.startswith("cli:") else "antigravity"
+        cli_key = str(s.get("cli_id") or "antigravity")
         by_cli[cli_key] = by_cli.get(cli_key, 0) + 1
 
         ws = str(s.get("workspace") or "(unknown)")

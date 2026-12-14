@@ -66,6 +66,10 @@ class BaseAdapter:
         """Return candidate transcript/database file paths for this CLI."""
         return []
 
+    def watch_roots(self, profile: Optional[Dict] = None) -> List[str]:
+        """Return existing root directories to watch for live transcript updates."""
+        return []
+
     def scan_modified(self, cursor: Optional[Dict[str, float]] = None, profile: Optional[Dict] = None) -> List[str]:
         """Return source paths whose mtime is newer than cursor[path]."""
         cursor = cursor or {}
