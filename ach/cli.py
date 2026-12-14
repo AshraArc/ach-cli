@@ -42,6 +42,27 @@ from .watcher import PIDFile, TranscriptWatcher
 VERSION = "3.1.0"
 
 
+def configure_stdio():
+    """Ensure stdout/stderr use UTF-8 with replacement on Windows/non-UTF-8 terminals."""
+    for stream_name in ("stdout", "stderr"):
+        stream = getattr(sys, stream_name, None)
+        if stream is not None and hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
+def _ok():
+    """Return a checkmark if stdout can encode it, otherwise an ASCII-safe fallback."""
+    enc = getattr(sys.stdout, "encoding", None) or "utf-8"
+    try:
+        "✔".encode(enc)
+        return "✔"
+    except Exception:
+        return "[OK]"
+
+
 def _positive_float(value: str) -> float:
     try:
         num = float(value)
@@ -98,7 +119,7 @@ def _handle_update():
             if res.returncode != 0:
                 print(f"❌ Update failed:\n{res.stderr.strip() or res.stdout.strip()}")
                 return
-            print(res.stdout.strip() if res.stdout.strip() else "✔ Ach! is already up to date.")
+            print(res.stdout.strip() if res.stdout.strip() else f"{_ok()} Ach! is already up to date.")
 
             for root, dirs, files in os.walk(install_base, onerror=lambda _: None):
                 for f in files:
@@ -190,7 +211,7 @@ def _handle_delete(raw_args):
             report = purge_chats_from_all_storage(del_ids, return_report=True)
         for w in report["warnings"]:
             print(f"Warning: {w}", file=sys.stderr)
-        print(f"✔ Deleted {len(report['purged'])} chat(s).")
+        print(f"{_ok()} Deleted {len(report['purged'])} chat(s).")
     else:
         print(f"No chats matched '{' '.join(raw_args)}'.")
 
@@ -216,7 +237,7 @@ def _handle_mv(raw_args):
         cids = [c["id"] for c in group_chats]
         try:
             count, final_ws = transplant_conversations(cids, target_dir)
-            print(f"✔ Successfully moved {count} chat(s) in group '{gname}' to:\n  {final_ws}")
+            print(f"{_ok()} Successfully moved {count} chat(s) in group '{gname}' to:\n  {final_ws}")
         except Exception as e:
             print(f"Error moving group '{gname}': {e}")
         return
@@ -246,7 +267,7 @@ def _handle_mv(raw_args):
                 return
         try:
             _count, final_ws = transplant_conversations([cid_to_move], target_dir)
-            print(f"✔ Successfully moved '{chat_title}' to:\n  {final_ws}")
+            print(f"{_ok()} Successfully moved '{chat_title}' to:\n  {final_ws}")
         except Exception as e:
             print(f"Error moving chat '{target_id}': {e}")
 
@@ -308,6 +329,7 @@ EXAMPLES:
 
 
 def main(argv=None):
+    configure_stdio()
     raw_argv = list(sys.argv[1:] if argv is None else argv)
 
     # Subcommand dispatch for positional verbs (`mv`/`move`, `rm`, `update`, `context`, `completions`)
@@ -415,7 +437,7 @@ def main(argv=None):
             except ValueError as exc:
                 print(f"Error: {exc}", file=sys.stderr)
                 sys.exit(2)
-            print(f"✔ Synced {res['synced']} session(s) across {', '.join(res['adapters_run'])}.")
+            print(f"{_ok()} Synced {res['synced']} session(s) across {', '.join(res['adapters_run'])}.")
             if ns.remote or ns.push or ns.pull or ns.remote_dir:
                 remote_dir = (ns.remote_dir or os.environ.get("ACH_REMOTE_DIR", "")).strip()
                 if not remote_dir:
@@ -437,9 +459,9 @@ def main(argv=None):
                         print(f"Error: Remote delta verification failed: {exc}", file=sys.stderr)
                         sys.exit(2)
                     if r_res["pushed_path"]:
-                        print(f"✔ Pushed hash-chained envelope: {r_res['pushed_path']}")
+                        print(f"{_ok()} Pushed hash-chained envelope: {r_res['pushed_path']}")
                     if do_pull:
-                        print(f"✔ Pulled {r_res['pulled']} updated session(s) from {len(r_res['devices_pulled'])} device(s).")
+                        print(f"{_ok()} Pulled {r_res['pulled']} updated session(s) from {len(r_res['devices_pulled'])} device(s).")
             return
         if cmd == "mcp":
             p = argparse.ArgumentParser(prog="ach mcp")
@@ -470,7 +492,7 @@ def main(argv=None):
                     except OSError:
                         pass
                 pf.remove()
-                print("✔ Watcher stopped.")
+                print(f"{_ok()} Watcher stopped.")
             elif action == "start":
                 if pf.is_running():
                     print(f"Watcher is already running (PID {pf.read()}).")
@@ -497,7 +519,7 @@ def main(argv=None):
             ns = p.parse_args(raw_argv[1:])
             res = run_init(force=ns.force)
             if res["created"]:
-                print(f"✔ Created {res['path']} (detected CLIs: {', '.join(res['detected_clis']) or 'none'})")
+                print(f"{_ok()} Created {res['path']} (detected CLIs: {', '.join(res['detected_clis']) or 'none'})")
             else:
                 print(f"Config already exists at {res['path']} (use --force to overwrite).")
             return
@@ -521,14 +543,14 @@ def main(argv=None):
             ns = p.parse_args(raw_argv[1:])
             try:
                 dst = run_backup(out_path=ns.out)
-                print(f"✔ Backup created: {dst}")
+                print(f"{_ok()} Backup created: {dst}")
             except Exception as exc:
                 print(f"Error: {exc}", file=sys.stderr)
                 sys.exit(1)
             return
         if cmd == "reindex":
             run_reindex()
-            print("✔ FTS5 index rebuilt.")
+            print(f"{_ok()} FTS5 index rebuilt.")
             return
         if cmd == "prune":
             p = argparse.ArgumentParser(prog="ach prune")
@@ -547,7 +569,7 @@ def main(argv=None):
                 else:
                     print(f"[dry-run] Would prune {res['candidate_count']} session(s).")
             else:
-                print(f"✔ Pruned {len(res['purged'])} session(s).")
+                print(f"{_ok()} Pruned {len(res['purged'])} session(s).")
             return
         if cmd == "stats":
             p = argparse.ArgumentParser(prog="ach stats")
@@ -644,7 +666,7 @@ def main(argv=None):
                 print(f"Error: No chat found matching identifier '{target_arg}'.")
                 return
         count, edir = do_export_chats(targets)
-        print(f"✔ Successfully exported {count} conversation(s) to:\n  {edir}")
+        print(f"{_ok()} Successfully exported {count} conversation(s) to:\n  {edir}")
         return
 
     if args.search is not None:

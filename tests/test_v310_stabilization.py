@@ -209,6 +209,36 @@ class TestV310Stabilization(unittest.TestCase):
                     found.append(os.path.join(root, fn))
         self.assertEqual(len(found), 1)
 
+    def test_cp1252_stdout_no_unicode_encode_error(self):
+        import io
+
+        buf = io.BytesIO()
+        cp1252_stream = io.TextIOWrapper(buf, encoding="cp1252", errors="strict")
+
+        class _NoReconfigureStream:
+            encoding = "cp1252"
+
+            def write(self, s):
+                return cp1252_stream.write(s)
+
+            def flush(self):
+                return cp1252_stream.flush()
+
+        remote_dir = os.path.join(self.tmpdir.name, "remote_cp1252")
+        db.init_db(db_path=self.db_path)
+        db.write_session(
+            {"id": "cp-1", "title": "CP1252 Test", "mtime": 600.0, "msgs": 1, "cli_id": "claude-code"},
+            db_path=self.db_path,
+        )
+        with patch.object(sys, "stdout", _NoReconfigureStream()), patch(
+            "ach.cli.sync_adapters", return_value={"synced": 1, "adapters_run": ["claude-code"], "errors": []}
+        ):
+            res = cli.main(["sync", "--remote", "--remote-dir", remote_dir])
+            self.assertIsNone(res)
+        cp1252_stream.flush()
+        out = buf.getvalue().decode("cp1252")
+        self.assertIn("[OK] Synced 1 session(s)", out)
+
 
 if __name__ == "__main__":
     unittest.main()
