@@ -67,15 +67,23 @@ def get_prompt_input(prompt_text):
                 import select
                 r, _, _ = select.select([sys.stdin], [], [], 0.05)
                 if not r:
+                    sys.stdout.write("\r\n")
+                    sys.stdout.flush()
                     return "esc"
                 else:
-                    sys.stdin.read(2)
+                    for _ in range(8):
+                        r_more, _, _ = select.select([sys.stdin], [], [], 0.01)
+                        if not r_more:
+                            break
+                        sys.stdin.read(1)
                     continue
             elif ch in ("\r", "\n"):
                 sys.stdout.write("\r\n")
                 sys.stdout.flush()
                 break
             elif ch in ("\x03", "\x04"):
+                sys.stdout.write("\r\n")
+                sys.stdout.flush()
                 return "esc"
             elif ch in ("\x08", "\x7f"):
                 if chars:
@@ -129,9 +137,9 @@ def select_new_chat_workspace(title="Start New Antigravity Chat", prompt="Select
     print("  [q] Cancel")
     print("─" * 52)
 
-    choice = input(prompt).strip()
+    choice = get_prompt_input(f"{prompt.rstrip()} (Esc/q to cancel): ").strip()
 
-    if choice.lower() in ("q", "quit", "esc"):
+    if choice.lower() in ("q", "quit", "esc", "b", "back"):
         return None
     elif choice == "" or choice == "1":
         return cwd
@@ -139,33 +147,38 @@ def select_new_chat_workspace(title="Start New Antigravity Chat", prompt="Select
         sel_idx = int(choice)
         if sel_idx in option_map:
             return option_map[sel_idx]
-        return cwd
+        print("Invalid selection.")
+        return None
     elif choice.lower() == custom_key:
-        p = input("Enter full folder path: ").strip()
-        p = os.path.abspath(os.path.expanduser(p))
+        raw_p = get_prompt_input("Enter full folder path (Esc to cancel): ").strip()
+        if not raw_p or raw_p.lower() in ("esc", "q", "quit", "cancel"):
+            return None
+        p = os.path.abspath(os.path.expanduser(raw_p))
         if os.path.isdir(p):
             return p
         else:
             print(f"Error: Directory not found: {p}")
-            input("Press Enter to continue...")
+            get_prompt_input("Press Enter to continue...")
             return None
 
-    return cwd
+    print("Invalid selection.")
+    return None
 
 
 def start_new_chat():
     chosen_ws = select_new_chat_workspace()
     if not chosen_ws:
-        return
+        return False
     try:
         os.chdir(chosen_ws)
     except OSError as e:
         print(f"Cannot switch to {chosen_ws}: {e}")
-        input("Press Enter to continue...")
-        return
+        get_prompt_input("Press Enter to continue...")
+        return False
     clear_screen()
     print(f"Launching new Antigravity chat in {chosen_ws}...")
     _exec_agy([])
+    return True
 
 
 def delete_chats_multi(chats_to_delete):
@@ -175,7 +188,7 @@ def delete_chats_multi(chats_to_delete):
     for idx, c in enumerate(chats_to_delete, 1):
         print(f"  [{idx}] {c['title']} (ID: {c['id'][:8]}...)")
 
-    confirm = input("\nAre you sure you want to delete? (y/N): ").strip().lower()
+    confirm = get_prompt_input("\nAre you sure you want to delete? (y/N, Esc to cancel): ").strip().lower()
     if confirm == "y":
         del_ids = [c["id"] for c in chats_to_delete]
         with FileLock(config.LOCK_FILE):
@@ -189,8 +202,12 @@ def delete_chats_multi(chats_to_delete):
 def move_or_rename_chat(chat):
     cid = chat["id"]
     print(f"\nEdit chat #{chat.get('index', '')}: {chat['title']}")
-    new_title = input(f"New title [Enter to keep: '{chat['title']}']: ").strip()
-    new_group = input(f"Assign to group [Enter to keep: '{chat['group']}']: ").strip()
+    new_title = get_prompt_input(f"New title [Enter to keep: '{chat['title']}'] (Esc to cancel): ").strip()
+    if new_title.lower() == "esc":
+        return
+    new_group = get_prompt_input(f"Assign to group [Enter to keep: '{chat['group']}'] (Esc to cancel): ").strip()
+    if new_group.lower() == "esc":
+        return
 
     title_val = new_title.replace("\t", " ").replace("\n", " ").replace("\r", " ").strip() if new_title else None
     group_val = new_group.replace("\t", " ").replace("\n", " ").replace("\r", " ").strip() if new_group else None
@@ -517,8 +534,8 @@ def all_chats_view():
         if cmd.lower() in ("b", "back", "q", "quit", "esc"):
             break
         elif cmd.lower() in ("n", "new"):
-            start_new_chat()
-            break
+            if start_new_chat():
+                break
         elif cmd.lower().startswith("m ") or cmd.lower() == "m":
             part = cmd[2:].strip() if len(cmd) > 1 else ""
             if not part:
@@ -545,16 +562,18 @@ def all_chats_view():
         elif cmd.lower().startswith("x ") or cmd.lower() == "x":
             part = cmd[2:].strip().lower() if len(cmd) > 1 else ""
             if not part:
-                part = get_prompt_input("Export chat number or 'all': ").strip().lower()
+                part = get_prompt_input("Export chat number or 'all' (Esc to cancel): ").strip().lower()
+            if not part or part == "esc":
+                continue
             if part == "all":
                 count, edir = do_export_chats(chats)
                 print(f"\n✔ Successfully exported {count} conversation(s) to:\n  {edir}")
-                input("Press Enter to continue...")
+                get_prompt_input("Press Enter to continue...")
             elif part.isdigit() and 1 <= int(part) <= len(chats):
                 target = chats[int(part) - 1]
                 _count, edir = do_export_chats([target])
                 print(f"\n✔ Successfully exported '{target['title']}' to:\n  {edir}")
-                input("Press Enter to continue...")
+                get_prompt_input("Press Enter to continue...")
             else:
                 print("Invalid export option. Usage: x <num> or x all")
                 time.sleep(1)
@@ -580,7 +599,7 @@ def all_chats_view():
                 delete_chats_multi(selected)
             else:
                 print("Invalid chat numbers. Usage: d 1,2,4 or d 1-3")
-                input("Press Enter...")
+                get_prompt_input("Press Enter to continue...")
         elif cmd.isdigit() and 1 <= int(cmd) <= len(chats):
             sel_chat = chats[int(cmd) - 1]
             resume_chat(sel_chat["id"], cli_id=sel_chat.get("cli_id"), workspace=sel_chat.get("workspace"))
@@ -618,8 +637,8 @@ def list_groups_cli(interactive=False):
             sub = get_prompt_input("Select > ").strip()
             if sub.isdigit() and 1 <= int(sub) <= len(clist):
                 sel_chat = clist[int(sub) - 1]
-                resume_chat(sel_chat["id"], cli_id=sel_chat.get("cli_id"), workspace=sel_chat.get("workspace"))
-                return
+                if resume_chat(sel_chat["id"], cli_id=sel_chat.get("cli_id"), workspace=sel_chat.get("workspace")):
+                    return
         elif cmd.lower().startswith("m ") or cmd.lower() == "m":
             part = cmd[2:].strip() if len(cmd) > 1 else ""
             if not part:
@@ -679,8 +698,8 @@ def run_tui():
                 print("\nOptions: <num> resume | n new chat | Enter/Esc return")
                 sub = get_prompt_input("Select > ").lower()
                 if sub in ("n", "new"):
-                    start_new_chat()
-                    break
+                    if start_new_chat():
+                        break
                 elif sub.isdigit():
                     matched = search_sessions_fts(q)
                     if not matched:
@@ -690,8 +709,8 @@ def run_tui():
                         ]
                     if 1 <= int(sub) <= len(matched):
                         sel_chat = matched[int(sub) - 1]
-                        resume_chat(sel_chat["id"], cli_id=sel_chat.get("cli_id"), workspace=sel_chat.get("workspace"))
-                        break
+                        if resume_chat(sel_chat["id"], cli_id=sel_chat.get("cli_id"), workspace=sel_chat.get("workspace")):
+                            break
         elif choice == "3":
             list_groups_cli(interactive=True)
         elif choice in ("4", "s", "set", "settings"):
@@ -847,12 +866,12 @@ def run_fuzzy_tui(sessions=None, fallback_fn=None):
 
     all_sessions = list(sessions) if sessions is not None else get_all_chats()
 
-    def _loop(stdscr):
+    def _loop(stdscr, initial_status=""):
         curses.curs_set(1)
         query = ""
         selected = 0
         scroll_offset = 0
-        status_msg = ""
+        status_msg = initial_status
         confirm_delete_id = None
         while True:
             stdscr.erase()
@@ -905,7 +924,7 @@ def run_fuzzy_tui(sessions=None, fallback_fn=None):
             elif status_msg:
                 footer = status_msg
             else:
-                footer = "Enter: Resume | Del/Ctrl-D (or d): Delete | Tab: Menu/Groups | Esc: Quit"
+                footer = "Enter: Resume | Del/Ctrl-D: Delete | Tab: Menu/Groups | Esc: Quit"
             _safe_addnstr(stdscr, height - 1, 0, footer, width - 1, curses.A_BOLD if confirm_delete_id else 0)
             stdscr.refresh()
 
@@ -945,7 +964,7 @@ def run_fuzzy_tui(sessions=None, fallback_fn=None):
                 return "__CLASSIC_MENU__"
             if ch in ("\n", "\r") or ch == curses.KEY_ENTER:
                 return filtered[selected]["id"] if filtered else None
-            if ch == curses.KEY_DC or ch == "\x04" or (query == "" and ch == "d"):
+            if ch == curses.KEY_DC or ch == "\x04":
                 if filtered:
                     confirm_delete_id = filtered[selected]["id"]
             elif ch == curses.KEY_UP:
@@ -961,16 +980,22 @@ def run_fuzzy_tui(sessions=None, fallback_fn=None):
                 selected = 0
                 scroll_offset = 0
 
-    chosen_id = curses.wrapper(_loop)
-    if chosen_id == "__CLASSIC_MENU__":
-        if fallback_fn is not None:
-            return fallback_fn()
-        return run_tui()
-    if chosen_id:
+    initial_status = ""
+    while True:
+        chosen_id = curses.wrapper(lambda stdscr: _loop(stdscr, initial_status))
+        initial_status = ""
+        if chosen_id == "__CLASSIC_MENU__":
+            if fallback_fn is not None:
+                return fallback_fn()
+            return run_tui()
+        if not chosen_id:
+            return None
         chosen_sess = next((s for s in all_sessions if s.get("id") == chosen_id), None)
-        resume_chat(
+        resumed = resume_chat(
             chosen_id,
             cli_id=chosen_sess.get("cli_id") if chosen_sess else None,
             workspace=chosen_sess.get("workspace") if chosen_sess else None,
         )
-    return chosen_id
+        if resumed:
+            return chosen_id
+        initial_status = "Resume cancelled."

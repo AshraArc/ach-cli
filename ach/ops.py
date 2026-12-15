@@ -608,18 +608,26 @@ def resume_chat(cid, cli_id=None, workspace=None):
     eff_cli = cli_id or (record.get("cli_id") if record else None) or "antigravity"
     ws = workspace or (record.get("workspace") if record else None) or resolve_workspace(cid)
     if not ws:
+        from .tui import get_prompt_input
+
         print("\nOriginal folder of this chat is unknown.")
-        ans = input(f"Folder to resume in [{os.getcwd()}]: ").strip()
+        try:
+            ans = get_prompt_input(f"Folder to resume in [{os.getcwd()}] (Esc/q to cancel): ").strip()
+        except (EOFError, KeyboardInterrupt):
+            ans = "esc"
+        if ans.lower() in ("esc", "q", "quit", "cancel"):
+            print("Cancelled.")
+            return False
         ws = os.path.expanduser(ans) if ans else os.getcwd()
         if not os.path.isdir(ws):
             print(f"Not a folder: {ws}")
-            return
+            return False
         save_workspace(cid, ws)
     try:
         os.chdir(ws)
     except OSError as e:
         print(f"Cannot enter {ws}: {e}")
-        return
+        return False
     sys.stdout.write("\033[H\033[2J\033[3J")
     sys.stdout.flush()
     print(f"Resuming in {ws} ...")
@@ -638,5 +646,6 @@ def resume_chat(cid, cli_id=None, workspace=None):
         cmd = adapter.resume_cmd(sess)
         if cmd:
             _exec_cli(cmd)
-            return
+            return True
     _exec_agy(["--conversation", cid])
+    return True

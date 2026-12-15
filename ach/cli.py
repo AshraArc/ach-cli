@@ -63,6 +63,61 @@ def _ok():
         return "[OK]"
 
 
+def _copy_to_clipboard(text):
+    """Copy text to the OS clipboard using stdlib subprocess. Returns (ok, detail)."""
+    import shutil
+    import subprocess
+
+    if sys.platform == "darwin":
+        candidates = [["pbcopy"]]
+    elif sys.platform == "win32":
+        candidates = [["clip"]]
+    else:
+        candidates = [
+            ["wl-copy"],
+            ["xclip", "-selection", "clipboard"],
+            ["xsel", "--clipboard", "--input"],
+        ]
+
+    for cmd in candidates:
+        exe = shutil.which(cmd[0])
+        if not exe:
+            continue
+        try:
+            subprocess.run([exe] + cmd[1:], input=text.encode("utf-8"), check=True)
+            return True, cmd[0]
+        except Exception as exc:
+            return False, f"Clipboard command '{cmd[0]}' failed: {exc}"
+    return False, "No clipboard utility found (tried pbcopy, clip, wl-copy, xclip, xsel)."
+
+
+def _format_mcp_config(cli_name, profile="default"):
+    """Return a copy-paste MCP server config snippet for the requested CLI."""
+    name = (cli_name or "claude-code").strip().lower()
+    args = ["mcp", "--profile", profile]
+    if name == "codex":
+        args_toml = ", ".join(f'"{a}"' for a in args)
+        return (
+            "# Add to ~/.codex/config.toml\n"
+            "[mcp_servers.ach]\n"
+            'command = "ach"\n'
+            f"args = [{args_toml}]\n"
+        )
+    if name in ("claude-code", "antigravity", "gemini-cli"):
+        cfg = {
+            "mcpServers": {
+                "ach": {
+                    "command": "ach",
+                    "args": args,
+                }
+            }
+        }
+        return json.dumps(cfg, indent=2)
+    raise ValueError(
+        f"Unsupported CLI '{cli_name}'. Choose from: claude-code, codex, antigravity, gemini-cli"
+    )
+
+
 def _positive_float(value: str) -> float:
     try:
         num = float(value)
@@ -366,6 +421,7 @@ def main(argv=None):
             p.add_argument("--include-tools", action="store_true")
             p.add_argument("--no-git", action="store_true")
             p.add_argument("--no-redact", action="store_true")
+            p.add_argument("-c", "--copy", action="store_true", help="Copy handoff block to clipboard")
             p.add_argument("--verbose", action="store_true")
             ns = p.parse_args(raw_argv[1:])
             setup_logging(ns.verbose)
@@ -411,16 +467,21 @@ def main(argv=None):
                 finally:
                     conn.close()
 
-            print(
-                format_context(
-                    target,
-                    max_tokens=ns.max_tokens,
-                    max_chars=ns.max_chars,
-                    include_tools=ns.include_tools,
-                    check_git=not ns.no_git,
-                    redact=not ns.no_redact,
-                )
+            handoff = format_context(
+                target,
+                max_tokens=ns.max_tokens,
+                max_chars=ns.max_chars,
+                include_tools=ns.include_tools,
+                check_git=not ns.no_git,
+                redact=not ns.no_redact,
             )
+            if ns.copy:
+                ok_copy, detail = _copy_to_clipboard(handoff)
+                if ok_copy:
+                    print(f"{_ok()} Copied context handoff to clipboard ({detail}).", file=sys.stderr)
+                else:
+                    print(f"Warning: {detail}", file=sys.stderr)
+            print(handoff)
             return
         if cmd == "sync":
             p = argparse.ArgumentParser(prog="ach sync")
@@ -464,6 +525,22 @@ def main(argv=None):
                         print(f"{_ok()} Pulled {r_res['pulled']} updated session(s) from {len(r_res['devices_pulled'])} device(s).")
             return
         if cmd == "mcp":
+            if len(raw_argv) > 1 and raw_argv[1] == "config":
+                p = argparse.ArgumentParser(prog="ach mcp config")
+                p.add_argument(
+                    "cli",
+                    nargs="?",
+                    default="claude-code",
+                    help="Target CLI (claude-code, codex, antigravity, gemini-cli)",
+                )
+                p.add_argument("-p", "--profile", default="default")
+                ns = p.parse_args(raw_argv[2:])
+                try:
+                    print(_format_mcp_config(ns.cli, profile=ns.profile))
+                except ValueError as exc:
+                    print(f"Error: {exc}", file=sys.stderr)
+                    sys.exit(2)
+                return
             p = argparse.ArgumentParser(prog="ach mcp")
             p.add_argument("-p", "--profile", default="default")
             ns = p.parse_args(raw_argv[1:])

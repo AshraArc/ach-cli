@@ -239,6 +239,94 @@ class TestV310Stabilization(unittest.TestCase):
         out = buf.getvalue().decode("cp1252")
         self.assertIn("[OK] Synced 1 session(s)", out)
 
+    def test_gemini_cli_home_env_var(self):
+        gem_root = os.path.join(self.tmpdir.name, "custom_gemini")
+        chats_dir = os.path.join(gem_root, "tmp", "proj", "chats")
+        os.makedirs(chats_dir, exist_ok=True)
+        sess_file = os.path.join(chats_dir, "session-1.json")
+        with open(sess_file, "w", encoding="utf-8") as f:
+            json.dump({"sessionId": "g-1", "messages": []}, f)
+        with patch.dict(os.environ, {"GEMINI_CLI_HOME": gem_root}):
+            adapter = GeminiCliAdapter()
+            self.assertEqual(adapter.watch_roots(), [os.path.join(gem_root, "tmp")])
+            self.assertEqual(adapter.detect_sources(), [sess_file])
+
+    def test_context_copy_flag_mocked_clipboard(self):
+        db.init_db(db_path=self.db_path)
+        db.write_session(
+            {"id": "copy-1", "title": "Copy Test", "mtime": 700.0, "msgs": 1, "cli_id": "codex", "content": "hello"},
+            db_path=self.db_path,
+        )
+        with patch("ach.cli.get_all_chats", return_value=db.read_sessions(db_path=self.db_path)), patch(
+            "ach.cli._copy_to_clipboard", return_value=(True, "clip")
+        ) as mock_clip:
+            res = cli.main(["context", "copy-1", "--no-git", "--copy"])
+            self.assertIsNone(res)
+            mock_clip.assert_called_once()
+            self.assertIn("Copy Test", mock_clip.call_args[0][0])
+
+    def test_mcp_config_helper(self):
+        import io
+        from contextlib import redirect_stdout
+
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            cli.main(["mcp", "config", "claude-code", "--profile", "work"])
+        data = json.loads(buf.getvalue())
+        self.assertEqual(data["mcpServers"]["ach"]["command"], "ach")
+        self.assertEqual(data["mcpServers"]["ach"]["args"], ["mcp", "--profile", "work"])
+
+        buf_codex = io.StringIO()
+        with redirect_stdout(buf_codex):
+            cli.main(["mcp", "config", "codex"])
+        self.assertIn("[mcp_servers.ach]", buf_codex.getvalue())
+
+    def test_resume_chat_cancel_returns_false(self):
+        db.init_db(db_path=self.db_path)
+        db.write_session(
+            {"id": "no-ws-1", "cli_id": "claude-code", "workspace": "", "title": "No WS", "mtime": 100.0, "msgs": 1},
+            db_path=self.db_path,
+        )
+        for cancel_val in ("esc", "q"):
+            with patch("ach.tui.get_prompt_input", return_value=cancel_val), patch(
+                "ach.ops.resolve_workspace", return_value=None
+            ), patch("ach.ops.save_workspace") as mock_save, patch("ach.ops._exec_cli") as mock_exec:
+                self.assertFalse(ops.resume_chat("no-ws-1"))
+                mock_save.assert_not_called()
+                mock_exec.assert_not_called()
+
+        with patch("ach.tui.get_prompt_input", side_effect=KeyboardInterrupt), patch(
+            "ach.ops.resolve_workspace", return_value=None
+        ), patch("ach.ops.save_workspace") as mock_save, patch("ach.ops._exec_cli") as mock_exec:
+            self.assertFalse(ops.resume_chat("no-ws-1"))
+            mock_save.assert_not_called()
+            mock_exec.assert_not_called()
+
+    def test_select_new_chat_workspace_cancel_and_invalid_inputs(self):
+        from ach import tui
+
+        for val in ("esc", "q", "99", "xyz"):
+            with patch("ach.tui.clear_screen"), patch("ach.tui.get_prompt_input", return_value=val):
+                self.assertIsNone(tui.select_new_chat_workspace())
+
+        # Custom path [c] with empty string returns None (not cwd)
+        with patch("ach.tui.clear_screen"), patch("ach.tui.get_prompt_input", side_effect=["c", ""]):
+            self.assertIsNone(tui.select_new_chat_workspace())
+
+    def test_move_or_rename_chat_aborts_on_esc(self):
+        from ach import tui
+
+        db.init_db(db_path=self.db_path)
+        db.write_session(
+            {"id": "edit-1", "title": "Original Title", "group": "OrigGroup", "mtime": 100.0, "msgs": 1},
+            db_path=self.db_path,
+        )
+        with patch("ach.tui.get_prompt_input", side_effect=["esc"]):
+            tui.move_or_rename_chat({"id": "edit-1", "title": "Original Title", "group": "OrigGroup"})
+        rows = db.read_sessions(db_path=self.db_path)
+        self.assertEqual(rows[0]["title"], "Original Title")
+        self.assertEqual(rows[0]["group"], "OrigGroup")
+
 
 if __name__ == "__main__":
     unittest.main()

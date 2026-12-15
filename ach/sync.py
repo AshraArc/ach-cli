@@ -238,12 +238,27 @@ def sync_active_sessions_to_db(conn=None, force=False):
             conn.close()
 
 
+_AUTO_SYNCED_DBS = set()
+
+
 def get_all_chats():
     init_db()
     sync_antigravity_summaries_db()
     sync_active_sessions_to_db()
 
     records = read_sessions()
+    if not records and os.environ.get("ACH_NO_AUTO_SYNC") != "1":
+        db_key = os.path.abspath(config.HISTORY_DB)
+        if db_key not in _AUTO_SYNCED_DBS:
+            _AUTO_SYNCED_DBS.add(db_key)
+            try:
+                from .lifecycle import sync_adapters
+
+                res = sync_adapters()
+                if res.get("synced", 0) > 0:
+                    records = read_sessions()
+            except Exception:
+                pass
     now = datetime.now()
 
     for c in records:
