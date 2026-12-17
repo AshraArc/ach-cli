@@ -166,9 +166,40 @@ def select_new_chat_workspace(title="Start New Antigravity Chat", prompt="Select
 
 
 def start_new_chat():
+    import shutil
+    from .ops import _exec_cli
+
     chosen_ws = select_new_chat_workspace()
     if not chosen_ws:
         return False
+
+    cli_candidates = [
+        ("antigravity", "agy", []),
+        ("claude-code", "claude", []),
+        ("codex", "codex", []),
+        ("gemini-cli", "gemini", []),
+        ("aider", "aider", []),
+    ]
+    installed = [(cid, bin_name, extra) for cid, bin_name, extra in cli_candidates if shutil.which(bin_name)]
+
+    chosen_cli = ("antigravity", "agy", [])
+    if len(installed) > 1:
+        print("\nSelect AI CLI to launch:")
+        for idx, (cid, bin_name, _) in enumerate(installed, 1):
+            print(f"  [{idx}] {cid} ({bin_name})")
+        ans = get_prompt_input("Select CLI [1] (Esc/q to cancel): ").strip().lower()
+        if ans in ("esc", "q", "quit", "cancel"):
+            return False
+        if ans == "":
+            chosen_cli = installed[0]
+        elif ans.isdigit() and 1 <= int(ans) <= len(installed):
+            chosen_cli = installed[int(ans) - 1]
+        else:
+            print("Invalid CLI selection.")
+            return False
+    elif len(installed) == 1:
+        chosen_cli = installed[0]
+
     try:
         os.chdir(chosen_ws)
     except OSError as e:
@@ -176,8 +207,11 @@ def start_new_chat():
         get_prompt_input("Press Enter to continue...")
         return False
     clear_screen()
-    print(f"Launching new Antigravity chat in {chosen_ws}...")
-    _exec_agy([])
+    print(f"Launching new {chosen_cli[0]} chat in {chosen_ws}...")
+    if chosen_cli[0] == "antigravity":
+        _exec_agy([])
+    else:
+        _exec_cli([chosen_cli[1]] + list(chosen_cli[2]))
     return True
 
 
@@ -227,6 +261,32 @@ def move_or_rename_chat(chat):
                         conn.execute("UPDATE sessions_fts SET group_name = ? WHERE conversation_id = ?;", (group_val, cid))
             finally:
                 conn.close()
+
+        if group_val:
+            from .adapters import get_adapter
+            from .db import get_group_workspace, set_group_workspace
+
+            group_ws = get_group_workspace(group_val)
+            cur_ws = chat.get("workspace") or ""
+            if not group_ws:
+                init_ws = cur_ws if (cur_ws and os.path.isdir(cur_ws)) else os.getcwd()
+                if os.path.isdir(init_ws):
+                    try:
+                        group_ws = set_group_workspace(group_val, init_ws)
+                    except Exception:
+                        group_ws = ""
+            if group_ws and os.path.isdir(group_ws):
+                norm_g = os.path.normcase(os.path.abspath(group_ws))
+                norm_c = os.path.normcase(os.path.abspath(cur_ws)) if cur_ws else ""
+                cli_id = chat.get("cli_id") or "antigravity"
+                adapter = get_adapter(cli_id)
+                can_tx = adapter.capabilities.can_transplant if adapter is not None else (cli_id == "antigravity")
+                if norm_g != norm_c and can_tx:
+                    try:
+                        transplant_conversations([cid], group_ws)
+                        print(f"\n✔ Migrated workspace to: {group_ws}")
+                    except Exception as exc:
+                        print(f"\nWarning: Could not migrate workspace: {exc}")
 
         print("\n✔ Updated. Refreshing...")
         time.sleep(0.5)
@@ -528,7 +588,7 @@ def all_chats_view():
         print("Ach! · all chats")
         print("─" * 76)
         render_terminal_table(chats, limit=None)
-        print("\nCmds: <num> resume | m <num> move | e <num> edit | x <num|all> export | d <n1,n2..> del | n new | Esc/b back")
+        print("\nCmds: <num> resume | m <num> move | r <num> revert | u undo | e <num> edit | x <num|all> export | d <n1,n2..> del | n new | Esc/b back")
         cmd = get_prompt_input("Select > ")
 
         if cmd.lower() in ("b", "back", "q", "quit", "esc"):
@@ -536,6 +596,19 @@ def all_chats_view():
         elif cmd.lower() in ("n", "new"):
             if start_new_chat():
                 break
+        elif cmd.lower().startswith("r ") or cmd.lower() == "r":
+            from .ops import revert_conversations
+
+            part = cmd[2:].strip() if len(cmd) > 1 else ""
+            if not part:
+                part = get_prompt_input("Group number to revert (Esc to cancel): ").strip()
+            if part.isdigit() and 1 <= int(part) <= len(sorted_groups):
+                gname, clist = sorted_groups[int(part) - 1]
+                rep = revert_conversations([c["id"] for c in clist])
+                for w in rep["warnings"]:
+                    print(f"Warning: {w}", file=sys.stderr)
+                print(f"\n✔ Reverted {rep['reverted']} chat(s) in group '{gname}' ({rep['unchanged']} unchanged).")
+                time.sleep(1.2)
         elif cmd.lower().startswith("m ") or cmd.lower() == "m":
             part = cmd[2:].strip() if len(cmd) > 1 else ""
             if not part:
@@ -555,6 +628,33 @@ def all_chats_view():
                     except Exception as e:
                         print(f"\n❌ Error moving chat: {e}")
                     time.sleep(1.0)
+        elif cmd.lower() in ("u", "undo"):
+            from .ops import undo_last_move
+
+            rep = undo_last_move()
+            for w in rep["warnings"]:
+                print(f"Warning: {w}", file=sys.stderr)
+            if rep["batch_id"]:
+                print(f"\n✔ Undid batch {rep['batch_id']} ({rep['undone']} session(s) restored).")
+            else:
+                print("\nNothing to undo.")
+            time.sleep(1.0)
+        elif cmd.lower().startswith("r ") or cmd.lower() == "r":
+            from .ops import revert_conversations
+
+            part = cmd[2:].strip() if len(cmd) > 1 else ""
+            if not part:
+                part = get_prompt_input("Revert chat number (Esc to cancel): ").strip()
+            if part.isdigit() and 1 <= int(part) <= len(chats):
+                target = chats[int(part) - 1]
+                rep = revert_conversations([target["id"]])
+                for w in rep["warnings"]:
+                    print(f"Warning: {w}", file=sys.stderr)
+                if rep["reverted"]:
+                    print(f"\n✔ Reverted chat #{part} to its original workspace.")
+                else:
+                    print(f"\nNo workspace change needed for chat #{part}.")
+                time.sleep(1.0)
         elif cmd.lower().startswith("e "):
             part = cmd[2:].strip()
             if part.isdigit() and 1 <= int(part) <= len(chats):
@@ -614,9 +714,13 @@ def list_groups_cli(interactive=False):
         for c in chats:
             groups.setdefault(c["group"], []).append(c)
         sorted_groups = sorted(groups.items())
+        from .db import get_group_workspace, set_group_workspace
+
         print("Groups & Notebooks:")
         for idx, (g, clist) in enumerate(sorted_groups, 1):
-            print(f"  [{idx}] {g} ({len(clist)} chat{'s' if len(clist) != 1 else ''})")
+            g_ws = get_group_workspace(g)
+            ws_tag = f"  [{os.path.basename(g_ws.rstrip('/\\\\'))}]" if g_ws else ""
+            print(f"  [{idx}] {g} ({len(clist)} chat{'s' if len(clist) != 1 else ''}){ws_tag}")
 
         if not interactive:
             return
@@ -639,6 +743,19 @@ def list_groups_cli(interactive=False):
                 sel_chat = clist[int(sub) - 1]
                 if resume_chat(sel_chat["id"], cli_id=sel_chat.get("cli_id"), workspace=sel_chat.get("workspace")):
                     return
+        elif cmd.lower().startswith("r ") or cmd.lower() == "r":
+            from .ops import revert_conversations
+
+            part = cmd[2:].strip() if len(cmd) > 1 else ""
+            if not part:
+                part = get_prompt_input("Group number to revert (Esc to cancel): ").strip()
+            if part.isdigit() and 1 <= int(part) <= len(sorted_groups):
+                gname, clist = sorted_groups[int(part) - 1]
+                rep = revert_conversations([c["id"] for c in clist])
+                for w in rep["warnings"]:
+                    print(f"Warning: {w}", file=sys.stderr)
+                print(f"\n✔ Reverted {rep['reverted']} chat(s) in group '{gname}' ({rep['unchanged']} unchanged).")
+                time.sleep(1.2)
         elif cmd.lower().startswith("m ") or cmd.lower() == "m":
             part = cmd[2:].strip() if len(cmd) > 1 else ""
             if not part:
@@ -653,6 +770,7 @@ def list_groups_cli(interactive=False):
                     g_cids = [c["id"] for c in clist]
                     try:
                         count, final_ws = transplant_conversations(g_cids, chosen_ws)
+                        set_group_workspace(gname, final_ws)
                         print(f"\n✔ Successfully moved {count} chat(s) in group '{gname}' to:\n  {final_ws}")
                     except Exception as e:
                         print(f"\n❌ Error moving group: {e}")
@@ -774,17 +892,53 @@ def _fuzzy_score(query, haystack):
     return 0
 
 
+_CLI_ALIASES = {
+    "agy": "antigravity",
+    "antigravity": "antigravity",
+    "claude": "claude-code",
+    "claude-code": "claude-code",
+    "codex": "codex",
+    "gemini": "gemini-cli",
+    "gemini-cli": "gemini-cli",
+    "aider": "aider",
+}
+
+
 def filter_sessions_fuzzy(query, sessions, limit=50):
     """Filter and rank sessions by fuzzy match across title, group, workspace, cli_id, and snippet."""
     if not query or not query.strip():
         return list(sessions)[:limit]
+    tokens = query.strip().split()
+    cli_filter = None
+    rem_tokens = []
+    for tok in tokens:
+        if tok.lower().startswith("cli:") and len(tok) > 4:
+            raw_cli = tok[4:].strip().lower()
+            cli_filter = _CLI_ALIASES.get(raw_cli, raw_cli)
+        else:
+            rem_tokens.append(tok)
+
+    eff_query = " ".join(rem_tokens).strip()
     scored = []
     for s in sessions:
+        s_cli = str(s.get("cli_id") or "antigravity").lower()
+        if cli_filter and cli_filter not in s_cli:
+            continue
+        if not eff_query:
+            scored.append((100, float(s.get("mtime", 0.0) or 0.0), s))
+            continue
+        short_alias = _CLI_BADGES.get(s_cli, s_cli)
         haystack = " ".join(
-            str(s.get(k, "") or "")
-            for k in ("title", "group", "workspace", "cli_id", "snippet")
+            [
+                str(s.get("title", "") or ""),
+                str(s.get("group", "") or ""),
+                str(s.get("workspace", "") or ""),
+                s_cli,
+                short_alias,
+                str(s.get("snippet", "") or ""),
+            ]
         )
-        sc = _fuzzy_score(query, haystack)
+        sc = _fuzzy_score(eff_query, haystack)
         if sc > 0:
             scored.append((sc, float(s.get("mtime", 0.0) or 0.0), s))
     scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
@@ -873,6 +1027,7 @@ def run_fuzzy_tui(sessions=None, fallback_fn=None):
         scroll_offset = 0
         status_msg = initial_status
         confirm_delete_id = None
+        preview_cache = {}
         while True:
             stdscr.erase()
             height, width = stdscr.getmaxyx()
@@ -883,40 +1038,59 @@ def run_fuzzy_tui(sessions=None, fallback_fn=None):
             )
 
             _safe_addnstr(stdscr, 0, 0, f"Ach! Fuzzy Search > {query}", width - 1, curses.A_BOLD)
-            col_hdr = f"  {'#':<3} {'Time':<13} {'Steps':<5} {'Group':<10} {'Workspace':<14} Title"
+            col_hdr = f"  {'#':<3} {'Tool':<8} {'Time':<12} {'Steps':<5} {'Group':<10} {'Workspace':<13} Title"
             _safe_addnstr(stdscr, 1, 0, col_hdr, layout["left_width"] - 1, curses.A_DIM)
             _safe_addnstr(stdscr, 2, 0, "-" * max(1, width - 1), width - 1)
 
-            has_multi_cli = len({s.get("cli_id") or "antigravity" for s in all_sessions}) > 1
             visible_slice = filtered[scroll_offset : scroll_offset + layout["list_rows"]]
             for view_idx, sess in enumerate(visible_slice):
                 actual_idx = scroll_offset + view_idx
                 marker = ">" if actual_idx == selected else " "
-                t_lbl = _safe_truncate(sess.get("time_label") or get_relative_date_label(sess.get("mtime", 0)), 13)
+                badge = _cli_badge(sess.get("cli_id"))
+                t_lbl = _safe_truncate(sess.get("time_label") or get_relative_date_label(sess.get("mtime", 0)), 12)
                 steps = sess.get("msgs") if sess.get("msgs") is not None else (sess.get("step_count") if sess.get("step_count") is not None else sess.get("turn_count", 0))
                 grp = _safe_truncate(sess.get("group", "General"), 10)
                 ws_raw = sess.get("workspace", "")
-                ws_lbl = _safe_truncate(os.path.basename(ws_raw.rstrip("/\\")) if ws_raw else "-", 14)
+                ws_lbl = _safe_truncate(os.path.basename(ws_raw.rstrip("/\\")) if ws_raw else "-", 13)
                 title = sess.get("title", "Untitled")
-                badge = f"{_cli_badge(sess.get('cli_id'))} " if has_multi_cli else ""
-                label = f"{marker} {actual_idx + 1:<3} {t_lbl:<13} {steps:<5} {grp:<10} {ws_lbl:<14} {badge}{title}"
+                label = f"{marker} {actual_idx + 1:<3} {badge:<8} {t_lbl:<12} {steps:<5} {grp:<10} {ws_lbl:<13} {title}"
                 attr = curses.A_REVERSE if actual_idx == selected else 0
                 _safe_addnstr(stdscr, 3 + view_idx, 0, label, layout["left_width"] - 1, attr)
 
             if layout["show_preview"] and filtered:
-                cur = filtered[selected]
+                cur = dict(filtered[selected])
+                cid_cur = cur.get("id", "")
+                if cid_cur and not cur.get("snippet") and not cur.get("content"):
+                    if cid_cur not in preview_cache:
+                        loaded = ""
+                        try:
+                            conn_p = get_db_connection(read_only=True)
+                            try:
+                                prow = conn_p.execute(
+                                    "SELECT content FROM sessions_fts WHERE conversation_id = ?;", (cid_cur,)
+                                ).fetchone()
+                                if prow and prow["content"]:
+                                    loaded = redact_secrets(str(prow["content"]))
+                            finally:
+                                conn_p.close()
+                        except Exception:
+                            loaded = ""
+                        preview_cache[cid_cur] = loaded
+                    if preview_cache[cid_cur]:
+                        cur["content"] = preview_cache[cid_cur]
                 rx = layout["left_width"] + 1
                 rw = layout["right_width"] - 1
                 for row in range(2, height - 1):
                     _safe_addnstr(stdscr, row, layout["left_width"], "|", 1)
                 _safe_addnstr(stdscr, 3, rx, f"Title: {redact_secrets(str(cur.get('title', '')))}", rw, curses.A_BOLD)
-                _safe_addnstr(stdscr, 4, rx, f"Time: {cur.get('time_label') or get_relative_date_label(cur.get('mtime', 0))}", rw)
-                _safe_addnstr(stdscr, 5, rx, f"Group: {cur.get('group', 'General')}", rw)
-                _safe_addnstr(stdscr, 6, rx, f"Workspace: {cur.get('workspace', '')}", rw)
-                _safe_addnstr(stdscr, 7, rx, f"ID: {cur.get('id', '')}", rw)
-                avail_preview_rows = max(1, height - 10)
+                _safe_addnstr(stdscr, 4, rx, f"Tool: {cur.get('cli_id') or 'antigravity'}", rw)
+                _safe_addnstr(stdscr, 5, rx, f"Time: {cur.get('time_label') or get_relative_date_label(cur.get('mtime', 0))}", rw)
+                _safe_addnstr(stdscr, 6, rx, f"Group: {cur.get('group', 'General')}", rw)
+                _safe_addnstr(stdscr, 7, rx, f"Workspace: {cur.get('workspace', '')}", rw)
+                _safe_addnstr(stdscr, 8, rx, f"ID: {cur.get('id', '')}", rw)
+                avail_preview_rows = max(1, height - 11)
                 for p_idx, line in enumerate(format_preview_lines(cur, rw, max_lines=avail_preview_rows)):
-                    _safe_addnstr(stdscr, 9 + p_idx, rx, line, rw)
+                    _safe_addnstr(stdscr, 10 + p_idx, rx, line, rw)
 
             if confirm_delete_id and filtered:
                 cur_title = _safe_truncate(filtered[selected].get("title", "Untitled"), 32)
@@ -939,11 +1113,15 @@ def run_fuzzy_tui(sessions=None, fallback_fn=None):
                         with FileLock(config.LOCK_FILE):
                             report = purge_chats_from_all_storage([confirm_delete_id], return_report=True)
                         if confirm_delete_id in report.get("purged", []):
+                            del_sess = next((s for s in all_sessions if s.get("id") == confirm_delete_id), None)
+                            del_cli = (del_sess.get("cli_id") if del_sess else None) or "antigravity"
                             all_sessions[:] = [s for s in all_sessions if s.get("id") != confirm_delete_id]
                             if report.get("warnings"):
                                 status_msg = f"Deleted with warning: {report['warnings'][0]}"
-                            else:
+                            elif del_cli == "antigravity":
                                 status_msg = "Deleted from ach + Antigravity storage."
+                            else:
+                                status_msg = f"Removed from ach index (native {del_cli} file untouched)."
                         elif report.get("skipped"):
                             status_msg = "Skipped: cannot delete active session."
                         elif report.get("warnings"):

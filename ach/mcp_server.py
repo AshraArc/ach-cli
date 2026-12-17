@@ -142,6 +142,7 @@ class MCPServer:
             {
                 "id": r.get("id", ""),
                 "profile_id": self.profile_id,
+                "cli_id": r.get("cli_id", "antigravity"),
                 "title": redact_secrets(str(r.get("title", ""))),
                 "workspace": r.get("workspace", ""),
                 "timestamp": r.get("timestamp", ""),
@@ -160,7 +161,7 @@ class MCPServer:
         try:
             row = conn.execute(
                 """
-                SELECT conversation_id, title, group_name, workspace, timestamp, step_count, last_modified_time
+                SELECT conversation_id, title, group_name, workspace, timestamp, step_count, last_modified_time, cli_id, source_path
                 FROM sessions
                 WHERE conversation_id = ?;
                 """,
@@ -173,6 +174,8 @@ class MCPServer:
                 }
             match: Dict[str, Any] = {
                 "id": row["conversation_id"],
+                "cli_id": row["cli_id"] or "antigravity",
+                "source_path": row["source_path"] or "",
                 "title": row["title"] or "Untitled Chat",
                 "group": row["group_name"] or "General",
                 "workspace": row["workspace"] or "",

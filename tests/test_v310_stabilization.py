@@ -327,6 +327,330 @@ class TestV310Stabilization(unittest.TestCase):
         self.assertEqual(rows[0]["title"], "Original Title")
         self.assertEqual(rows[0]["group"], "OrigGroup")
 
+    def test_fts5_v4_migration_and_cli_id_search(self):
+        conn = sqlite3.connect(self.db_path)
+        conn.execute(
+            """
+            CREATE TABLE sessions (
+                conversation_id TEXT PRIMARY KEY,
+                timestamp TEXT NOT NULL,
+                relative_time TEXT,
+                title TEXT NOT NULL DEFAULT '',
+                group_name TEXT NOT NULL DEFAULT '',
+                workspace TEXT NOT NULL DEFAULT '',
+                step_count INTEGER NOT NULL DEFAULT 0,
+                last_modified_time REAL NOT NULL DEFAULT 0.0,
+                cli_id TEXT NOT NULL DEFAULT 'antigravity',
+                source_path TEXT NOT NULL DEFAULT ''
+            );
+            """
+        )
+        conn.execute(
+            """
+            CREATE VIRTUAL TABLE sessions_fts USING fts5(
+                conversation_id UNINDEXED,
+                title,
+                group_name,
+                workspace,
+                content,
+                tokenize = 'unicode61 remove_diacritics 2'
+            );
+            """
+        )
+        conn.execute(
+            "INSERT INTO sessions VALUES ('cc-v4', '2026-01-01T00:00:00', 'Today', 'API Fix', 'General', '/ws', 2, 100.0, 'claude-code', '');"
+        )
+        conn.execute(
+            "INSERT INTO sessions_fts(conversation_id, title, group_name, workspace, content) VALUES ('cc-v4', 'API Fix', 'General', '/ws', 'hello world');"
+        )
+        conn.execute("PRAGMA user_version = 3;")
+        conn.commit()
+        conn.close()
+
+        db.init_db(db_path=self.db_path)
+        res = db.search_sessions_fts("claude", db_path=self.db_path)
+        self.assertEqual(len(res), 1)
+        self.assertEqual(res[0]["id"], "cc-v4")
+        self.assertEqual(res[0]["cli_id"], "claude-code")
+
+    def test_render_terminal_table_shows_tool_column(self):
+        import io
+        from contextlib import redirect_stdout
+
+        buf = io.StringIO()
+        chats = [
+            {"id": "1", "cli_id": "claude-code", "time_label": "Today", "exact_time": "10:00", "group": "G", "msgs": 2, "workspace": "/a/b", "title": "T1"},
+            {"id": "2", "cli_id": "codex", "time_label": "Today", "exact_time": "10:01", "group": "G", "msgs": 3, "workspace": "/a/b", "title": "T2"},
+        ]
+        with redirect_stdout(buf):
+            ops.render_terminal_table(chats)
+        out = buf.getvalue()
+        self.assertIn("Tool", out)
+        self.assertIn("claude", out)
+        self.assertIn("codex", out)
+
+    def test_mcp_search_and_recall_return_true_cli_id(self):
+        from ach.mcp_server import MCPServer
+
+        db.init_db(db_path=self.db_path)
+        db.write_session(
+            {"id": "mcp-cc-1", "cli_id": "claude-code", "title": "MCP Claude", "mtime": 100.0, "msgs": 2, "content": "webhook fix"},
+            db_path=self.db_path,
+        )
+        srv = MCPServer(db_path=self.db_path, profile_id="default")
+        search_res = srv._tool_search_sessions({"query": "webhook"})
+        items = json.loads(search_res["content"][0]["text"])
+        self.assertEqual(items[0]["cli_id"], "claude-code")
+
+        recall_res = srv._tool_recall_session({"session_id": "mcp-cc-1"})
+        recall_txt = recall_res["content"][0]["text"]
+        self.assertIn("Source CLI: `claude-code`", recall_txt)
+
+    def test_do_export_chats_multi_cli_claude_code(self):
+        src = os.path.join(self.tmpdir.name, "cc-exp.jsonl")
+        with open(src, "w", encoding="utf-8") as f:
+            f.write(json.dumps({"type": "user", "message": {"role": "user", "content": "Export me"}}) + "\n")
+            f.write(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": "Exported!"}}) + "\n")
+
+        orig_data_dir = config.DATA_DIR
+        config.DATA_DIR = os.path.join(self.tmpdir.name, "data")
+        try:
+            count, edir = ops.do_export_chats(
+                [
+                    {
+                        "id": "cc-exp-1",
+                        "cli_id": "claude-code",
+                        "source_path": src,
+                        "workspace": self.tmpdir.name,
+                        "title": "Claude Export",
+                        "group": "General",
+                        "time_label": "Today",
+                        "exact_time": "12:00",
+                        "msgs": 2,
+                    }
+                ]
+            )
+            self.assertEqual(count, 1)
+            md_files = [fn for fn in os.listdir(edir) if fn.endswith(".md")]
+            self.assertEqual(len(md_files), 1)
+            with open(os.path.join(edir, md_files[0]), "r", encoding="utf-8") as f:
+                md_text = f.read()
+            self.assertIn("**Tool / CLI**: `claude-code`", md_text)
+            self.assertIn("Export me", md_text)
+            self.assertIn("Exported!", md_text)
+        finally:
+            config.DATA_DIR = orig_data_dir
+
+    def test_transplant_rejects_non_antigravity_session(self):
+        ws = os.path.join(self.tmpdir.name, "target_ws")
+        os.makedirs(ws, exist_ok=True)
+        db.init_db(db_path=self.db_path)
+        db.write_session(
+            {"id": "cc-no-mv", "cli_id": "claude-code", "title": "No Move", "mtime": 100.0, "msgs": 1},
+            db_path=self.db_path,
+        )
+        with self.assertRaises(ValueError) as ctx:
+            ops.transplant_conversations(["cc-no-mv"], ws)
+        self.assertIn("Antigravity", str(ctx.exception))
+
+    def test_incremental_get_all_chats_picks_up_new_claude_session(self):
+        from ach import sync as ach_sync
+
+        cc_dir = os.path.join(self.tmpdir.name, "claude_inc")
+        proj_dir = os.path.join(cc_dir, "projects", "demo")
+        os.makedirs(proj_dir, exist_ok=True)
+        cc_file = os.path.join(proj_dir, "inc-001.jsonl")
+        with open(cc_file, "w", encoding="utf-8") as f:
+            f.write(json.dumps({"type": "user", "message": {"role": "user", "content": "Incremental test"}}) + "\n")
+
+        ach_sync._LAST_ADAPTER_SYNC_TS.clear()
+        with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": cc_dir, "ACH_NO_AUTO_SYNC": "0"}), patch(
+            "ach.sync.sync_antigravity_summaries_db"
+        ), patch("ach.sync.sync_active_sessions_to_db"):
+            chats = ach_sync.get_all_chats()
+        ids = [c["id"] for c in chats]
+        self.assertIn("inc-001", ids)
+
+    def test_group_default_workspace_and_auto_migration(self):
+        ws_old = os.path.join(self.tmpdir.name, "ws_old")
+        ws_grp = os.path.join(self.tmpdir.name, "ws_grp")
+        ws_new = os.path.join(self.tmpdir.name, "ws_new")
+        ws_cc = os.path.join(self.tmpdir.name, "ws_cc")
+        for d in (ws_old, ws_grp, ws_new, ws_cc):
+            os.makedirs(d, exist_ok=True)
+
+        db.init_db(db_path=self.db_path)
+        db.write_session(
+            {"id": "agy-g1", "cli_id": "antigravity", "workspace": ws_old, "title": "Agy 1", "mtime": 100.0, "msgs": 1},
+            db_path=self.db_path,
+        )
+        db.write_session(
+            {"id": "agy-g2", "cli_id": "antigravity", "workspace": ws_old, "title": "Agy 2", "mtime": 101.0, "msgs": 1},
+            db_path=self.db_path,
+        )
+        db.write_session(
+            {"id": "cc-g1", "cli_id": "claude-code", "workspace": ws_cc, "title": "CC 1", "mtime": 102.0, "msgs": 1},
+            db_path=self.db_path,
+        )
+
+        # 1. Create group with target_dir -> persists default_workspace and migrates agy-g1
+        with patch("ach.ops.get_all_chats", side_effect=lambda: db.read_sessions(db_path=self.db_path)):
+            ops.smart_group("Payments", ids=["agy-g1"], target_dir=ws_grp)
+        self.assertEqual(db.get_group_workspace("Payments", db_path=self.db_path), os.path.abspath(ws_grp))
+        by_id = {r["id"]: r for r in db.read_sessions(db_path=self.db_path)}
+        self.assertEqual(by_id["agy-g1"]["group"], "Payments")
+        self.assertEqual(by_id["agy-g1"]["workspace"], os.path.abspath(ws_grp))
+
+        # 2. Adding another Antigravity chat later without target_dir auto-migrates to ws_grp
+        with patch("ach.ops.get_all_chats", side_effect=lambda: db.read_sessions(db_path=self.db_path)):
+            ops.smart_group("Payments", ids=["agy-g2"])
+        by_id = {r["id"]: r for r in db.read_sessions(db_path=self.db_path)}
+        self.assertEqual(by_id["agy-g2"]["group"], "Payments")
+        self.assertEqual(by_id["agy-g2"]["workspace"], os.path.abspath(ws_grp))
+
+        # 3. Non-Antigravity chat assigned to same group keeps its original workspace
+        with patch("ach.ops.get_all_chats", side_effect=lambda: db.read_sessions(db_path=self.db_path)):
+            ops.smart_group("Payments", ids=["cc-g1"])
+        by_id = {r["id"]: r for r in db.read_sessions(db_path=self.db_path)}
+        self.assertEqual(by_id["cc-g1"]["group"], "Payments")
+        self.assertEqual(by_id["cc-g1"]["workspace"], ws_cc)
+
+        # 4. --no-migrate assigns group without moving workspace
+        db.write_session(
+            {"id": "agy-g3", "cli_id": "antigravity", "workspace": ws_old, "title": "Agy 3", "mtime": 103.0, "msgs": 1},
+            db_path=self.db_path,
+        )
+        with patch("ach.ops.get_all_chats", side_effect=lambda: db.read_sessions(db_path=self.db_path)):
+            cli.main(["--group-ids", "Payments", "agy-g3", "--no-migrate"])
+        by_id = {r["id"]: r for r in db.read_sessions(db_path=self.db_path)}
+        self.assertEqual(by_id["agy-g3"]["group"], "Payments")
+        self.assertEqual(by_id["agy-g3"]["workspace"], ws_old)
+
+        # 5. Moving a group via `ach mv -g` updates groups.default_workspace
+        with patch("ach.cli.get_all_chats", side_effect=lambda: [r for r in db.read_sessions(db_path=self.db_path) if r["cli_id"] == "antigravity"]):
+            cli.main(["mv", "-g", "Payments", ws_new])
+        self.assertEqual(db.get_group_workspace("Payments", db_path=self.db_path), os.path.abspath(ws_new))
+
+    def test_skill_md_canonical_sync_and_lifecycle(self):
+        import io
+        from contextlib import redirect_stdout
+        from ach import skills
+
+        # 1. Repo skills/ach/SKILL.md matches SKILL_MD_CONTENT identically
+        repo_skill = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "skills", "ach", "SKILL.md"))
+        with open(repo_skill, "r", encoding="utf-8") as f:
+            self.assertEqual(f.read(), skills.SKILL_MD_CONTENT)
+
+        # 2. install_skills installs only into detected CLI dirs
+        fake_home = os.path.join(self.tmpdir.name, "fake_home")
+        os.makedirs(os.path.join(fake_home, ".claude"), exist_ok=True)
+        os.makedirs(os.path.join(fake_home, ".codex"), exist_ok=True)
+        # Sibling skill must not be touched by uninstall
+        sibling = os.path.join(fake_home, ".claude", "skills", "other-skill", "SKILL.md")
+        os.makedirs(os.path.dirname(sibling), exist_ok=True)
+        with open(sibling, "w", encoding="utf-8") as f:
+            f.write("keep me")
+
+        res = skills.install_skills(home_dir=fake_home)
+        self.assertEqual(len(res["installed"]), 2)
+        self.assertIn("antigravity", res["skipped"])
+        self.assertIn("gemini-cli", res["skipped"])
+
+        # 3. get_skill_status detects installed, missing, and outdated
+        st = skills.get_skill_status(home_dir=fake_home)
+        self.assertTrue(st["claude-code"]["installed"])
+        self.assertTrue(st["claude-code"]["up_to_date"])
+        self.assertFalse(st["antigravity"]["installed"])
+
+        with open(st["claude-code"]["path"], "w", encoding="utf-8") as f:
+            f.write("outdated content")
+        st2 = skills.get_skill_status(home_dir=fake_home)
+        self.assertTrue(st2["claude-code"]["installed"])
+        self.assertFalse(st2["claude-code"]["up_to_date"])
+
+        # include_all installs everywhere
+        res_all = skills.install_skills(include_all=True, home_dir=fake_home)
+        self.assertEqual(len(res_all["installed"]), 5)
+
+        # 4. uninstall_skills removes only ach/SKILL.md, preserving sibling
+        removed = skills.uninstall_skills(home_dir=fake_home)
+        self.assertEqual(len(removed), 5)
+        self.assertTrue(os.path.isfile(sibling))
+
+        # 5. CLI `ach skill status --json` and `ach doctor --json`
+        buf1 = io.StringIO()
+        with redirect_stdout(buf1):
+            cli.main(["skill", "status", "--json"])
+        st_json = json.loads(buf1.getvalue())
+        self.assertIn("claude-code", st_json)
+
+        buf2 = io.StringIO()
+        with redirect_stdout(buf2):
+            cli.main(["doctor", "--json"])
+        doc_json = json.loads(buf2.getvalue())
+        self.assertIn("skills", doc_json)
+
+    def test_original_workspace_revert_and_undo(self):
+        import shutil
+
+        ws1 = os.path.join(self.tmpdir.name, "ws1")
+        ws2 = os.path.join(self.tmpdir.name, "ws2")
+        ws3 = os.path.join(self.tmpdir.name, "ws3")
+        ws_a = os.path.join(self.tmpdir.name, "ws_a")
+        ws_b = os.path.join(self.tmpdir.name, "ws_b")
+        ws_gone = os.path.join(self.tmpdir.name, "ws_gone")
+        for d in (ws1, ws2, ws3, ws_a, ws_b, ws_gone):
+            os.makedirs(d, exist_ok=True)
+
+        db.init_db(db_path=self.db_path)
+        db.write_session(
+            {"id": "mv-1", "cli_id": "antigravity", "workspace": ws1, "title": "Chain Move", "mtime": 100.0, "msgs": 1},
+            db_path=self.db_path,
+        )
+        # 1. ws1 -> ws2 -> ws3 preserves original_workspace == ws1
+        ops.transplant_conversations(["mv-1"], ws2)
+        ops.transplant_conversations(["mv-1"], ws3)
+        by_id = {r["id"]: r for r in db.read_sessions(db_path=self.db_path)}
+        self.assertEqual(by_id["mv-1"]["workspace"], os.path.abspath(ws3))
+        self.assertEqual(by_id["mv-1"]["original_workspace"], os.path.abspath(ws1))
+
+        # 2 & 3. Group revert returns each chat to its own original dir; missing dir warns without aborting
+        db.write_session(
+            {"id": "grp-a", "cli_id": "antigravity", "workspace": ws_a, "group": "OrigA", "title": "A", "mtime": 101.0, "msgs": 1},
+            db_path=self.db_path,
+        )
+        db.write_session(
+            {"id": "grp-b", "cli_id": "antigravity", "workspace": ws_b, "group": "OrigB", "title": "B", "mtime": 102.0, "msgs": 1},
+            db_path=self.db_path,
+        )
+        db.write_session(
+            {"id": "grp-gone", "cli_id": "antigravity", "workspace": ws_gone, "group": "OrigG", "title": "G", "mtime": 103.0, "msgs": 1},
+            db_path=self.db_path,
+        )
+        ops.transplant_conversations(["grp-a", "grp-b", "grp-gone"], ws3)
+        shutil.rmtree(ws_gone)
+
+        rep = ops.revert_conversations(["grp-a", "grp-b", "grp-gone"])
+        self.assertEqual(rep["reverted"], 2)
+        self.assertEqual(len(rep["warnings"]), 1)
+        by_id = {r["id"]: r for r in db.read_sessions(db_path=self.db_path)}
+        self.assertEqual(by_id["grp-a"]["workspace"], os.path.abspath(ws_a))
+        self.assertEqual(by_id["grp-b"]["workspace"], os.path.abspath(ws_b))
+
+        # 4. `ach undo` reverses a multi-chat smart_group migration batch (workspaces + groups)
+        with patch("ach.ops.get_all_chats", side_effect=lambda: db.read_sessions(db_path=self.db_path)):
+            ops.smart_group("Unified", ids=["grp-a", "grp-b"], target_dir=ws2)
+        by_id = {r["id"]: r for r in db.read_sessions(db_path=self.db_path)}
+        self.assertEqual(by_id["grp-a"]["group"], "Unified")
+        self.assertEqual(by_id["grp-a"]["workspace"], os.path.abspath(ws2))
+
+        cli.main(["undo"])
+        by_id = {r["id"]: r for r in db.read_sessions(db_path=self.db_path)}
+        self.assertEqual(by_id["grp-a"]["workspace"], os.path.abspath(ws_a))
+        self.assertEqual(by_id["grp-b"]["workspace"], os.path.abspath(ws_b))
+        self.assertEqual(by_id["grp-a"]["group"], "OrigA")
+        self.assertEqual(by_id["grp-b"]["group"], "OrigB")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -16,6 +16,8 @@ SUBCOMMANDS: Tuple[str, ...] = (
     "stats",
     "context",
     "completions",
+    "skill",
+    "undo",
     "mv",
     "rm",
 )

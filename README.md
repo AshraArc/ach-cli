@@ -29,6 +29,11 @@ uv tool install ach-cli
 pipx install ach-cli
 ```
 
+Then teach all your installed AI CLIs (Claude Code, Codex, Gemini CLI, Antigravity) about `ach` in one command:
+```sh
+ach init   # or: ach skill install
+```
+
 ### Zero-Package-Manager Installers
 
 **macOS / Linux / BSD (POSIX `sh`):**
