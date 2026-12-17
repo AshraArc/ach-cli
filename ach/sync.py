@@ -197,8 +197,8 @@ def sync_active_sessions_to_db(conn=None, force=False):
             conn.execute("BEGIN IMMEDIATE;")
             cur = conn.cursor()
             existing_rows = {
-                r[0]: (r[1], r[2], r[3])
-                for r in cur.execute("SELECT conversation_id, last_modified_time, group_name, title FROM sessions;").fetchall()
+                r[0]: (r[1], r[2], r[3], r[4])
+                for r in cur.execute("SELECT conversation_id, last_modified_time, group_name, title, original_workspace FROM sessions;").fetchall()
             }
 
             deleted_ids = set()
@@ -217,6 +217,7 @@ def sync_active_sessions_to_db(conn=None, force=False):
                     title = existing_title or (prompt[:45] + ("..." if len(prompt) > 45 else ""))
                     group = existing[1] if existing and existing[1] else "General"
                     ws = workspaces.get(cid) or infer_workspace(cid) or ""
+                    orig_ws = (existing[3] if existing and existing[3] else "") or ws
                     dt = datetime.fromtimestamp(mtime)
                     iso_time = dt.isoformat()
                     rel_label = get_relative_date_label(dt, now)
@@ -224,10 +225,10 @@ def sync_active_sessions_to_db(conn=None, force=False):
                     cur.execute(
                         """
                         INSERT OR REPLACE INTO sessions
-                        (conversation_id, timestamp, relative_time, title, group_name, workspace, step_count, last_modified_time, cli_id, source_path)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                        (conversation_id, timestamp, relative_time, title, group_name, workspace, step_count, last_modified_time, cli_id, source_path, original_workspace)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                         """,
-                        (cid, iso_time, rel_label, title, group, ws, turns, mtime, "antigravity", tpath or ""),
+                        (cid, iso_time, rel_label, title, group, ws, turns, mtime, "antigravity", fpath or "", orig_ws),
                     )
                     update_fts_entry(conn, cid, title, group, ws, content, cli_id="antigravity")
         _LAST_BRAIN_SYNC_TS = now_ts

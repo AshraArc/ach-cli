@@ -307,10 +307,28 @@ def _handle_mv(raw_args):
             return
         target_dir = clean_args[2] if len(clean_args) > 2 else os.getcwd()
         try:
-            count, final_ws = transplant_conversations(cids, target_dir)
+            from .adapters import get_adapter
             from .db import set_group_workspace
 
-            set_group_workspace(gname, final_ws)
+            tx_cids = []
+            skipped_non_agy = 0
+            for c in group_chats:
+                cli_id = c.get("cli_id") or "antigravity"
+                adapter = get_adapter(cli_id)
+                can_tx = adapter.capabilities.can_transplant if adapter is not None else (cli_id == "antigravity")
+                if can_tx:
+                    tx_cids.append(c["id"])
+                else:
+                    skipped_non_agy += 1
+            final_ws = set_group_workspace(gname, target_dir)
+            count = 0
+            if tx_cids:
+                count, final_ws = transplant_conversations(tx_cids, final_ws)
+            if skipped_non_agy > 0:
+                print(
+                    f"Note: {skipped_non_agy} non-Antigravity session(s) kept their original workspace "
+                    "(native transplant unsupported)."
+                )
             print(f"{_ok()} Successfully moved {count} chat(s) in group '{gname}' to:\n  {final_ws}")
         except Exception as e:
             print(f"Error moving group '{gname}': {e}")

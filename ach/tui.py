@@ -719,7 +719,8 @@ def list_groups_cli(interactive=False):
         print("Groups & Notebooks:")
         for idx, (g, clist) in enumerate(sorted_groups, 1):
             g_ws = get_group_workspace(g)
-            ws_tag = f"  [{os.path.basename(g_ws.rstrip('/\\\\'))}]" if g_ws else ""
+            ws_base = os.path.basename(g_ws.rstrip("/\\")) if g_ws else ""
+            ws_tag = f"  [{ws_base}]" if ws_base else ""
             print(f"  [{idx}] {g} ({len(clist)} chat{'s' if len(clist) != 1 else ''}){ws_tag}")
 
         if not interactive:
@@ -767,10 +768,28 @@ def list_groups_cli(interactive=False):
                     prompt="Move all to folder [1]: ",
                 )
                 if chosen_ws:
-                    g_cids = [c["id"] for c in clist]
+                    from .adapters import get_adapter
+
+                    tx_cids = []
+                    skipped_non_agy = 0
+                    for c in clist:
+                        cli_id = c.get("cli_id") or "antigravity"
+                        adapter = get_adapter(cli_id)
+                        can_tx = adapter.capabilities.can_transplant if adapter is not None else (cli_id == "antigravity")
+                        if can_tx:
+                            tx_cids.append(c["id"])
+                        else:
+                            skipped_non_agy += 1
                     try:
-                        count, final_ws = transplant_conversations(g_cids, chosen_ws)
-                        set_group_workspace(gname, final_ws)
+                        final_ws = set_group_workspace(gname, chosen_ws)
+                        count = 0
+                        if tx_cids:
+                            count, final_ws = transplant_conversations(tx_cids, final_ws)
+                        if skipped_non_agy > 0:
+                            print(
+                                f"\nNote: {skipped_non_agy} non-Antigravity session(s) kept their original workspace "
+                                "(native transplant unsupported)."
+                            )
                         print(f"\n✔ Successfully moved {count} chat(s) in group '{gname}' to:\n  {final_ws}")
                     except Exception as e:
                         print(f"\n❌ Error moving group: {e}")

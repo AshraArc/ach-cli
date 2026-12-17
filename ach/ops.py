@@ -33,6 +33,16 @@ from .sync import extract_transcript_full_content, get_all_chats
 _VALID_CID_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_-]{0,127}\Z")
 
 
+def _ok():
+    """Return a checkmark if stdout can encode it, otherwise an ASCII-safe fallback."""
+    enc = getattr(sys.stdout, "encoding", None) or "utf-8"
+    try:
+        "✔".encode(enc)
+        return "✔"
+    except Exception:
+        return "[OK]"
+
+
 def render_terminal_table(chats, limit=None):
     if not chats:
         print("No recorded chat sessions found.")
@@ -116,7 +126,7 @@ def set_chat_title(cid, new_title):
         finally:
             conn.close()
 
-    print(f"✔ Abstracted title saved: '{sanitized_title}'")
+    print(f"{_ok()} Abstracted title saved: '{sanitized_title}'")
 
 
 def smart_group(group_name, ids=None, query=None, max_age_seconds=None, target_dir=None, migrate=True):
@@ -202,11 +212,11 @@ def smart_group(group_name, ids=None, query=None, max_age_seconds=None, target_d
         )
     if migrated_count > 0:
         print(
-            f"✔ Successfully assigned {len(matching_ids)} session(s) to group '{sanitized_group}' "
+            f"{_ok()} Successfully assigned {len(matching_ids)} session(s) to group '{sanitized_group}' "
             f"and migrated {migrated_count} session(s) to {group_ws}."
         )
     else:
-        print(f"✔ Successfully assigned {len(matching_ids)} session(s) to group '{sanitized_group}'.")
+        print(f"{_ok()} Successfully assigned {len(matching_ids)} session(s) to group '{sanitized_group}'.")
 
 
 def validate_conversation_id(cid):

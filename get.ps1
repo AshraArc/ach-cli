@@ -200,7 +200,12 @@ if (-not $AlreadyInPath) {
 }
 
 try {
-    & python (Join-Path $InstallBase "ach.py") skill install | Out-Null
+    $SkillArgs = @()
+    if ($Py.Args) { $SkillArgs += $Py.Args }
+    $SkillArgs += (Join-Path $InstallBase "ach.py")
+    $SkillArgs += "skill"
+    $SkillArgs += "install"
+    & $Py.Exe @SkillArgs | Out-Null
 } catch {}
 
 Write-Host "[OK] Installed ${CmdPrefix}, ${CmdPrefix}-h, ${CmdPrefix}-m to $BinDir"

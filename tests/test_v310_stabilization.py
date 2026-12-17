@@ -651,6 +651,62 @@ class TestV310Stabilization(unittest.TestCase):
         self.assertEqual(by_id["grp-a"]["group"], "OrigA")
         self.assertEqual(by_id["grp-b"]["group"], "OrigB")
 
+    def test_sync_active_sessions_preserves_original_workspace(self):
+        from ach import sync as ach_sync
+
+        ws_orig = os.path.join(self.tmpdir.name, "ws_orig")
+        ws_moved = os.path.join(self.tmpdir.name, "ws_moved")
+        brain = os.path.join(self.tmpdir.name, "brain")
+        logs = os.path.join(brain, "agy-sync-1", ".system_generated", "logs")
+        for d in (ws_orig, ws_moved, logs):
+            os.makedirs(d, exist_ok=True)
+        tfile = os.path.join(logs, "transcript.jsonl")
+        with open(tfile, "w", encoding="utf-8") as f:
+            f.write(json.dumps({"type": "USER_INPUT", "content": "hello"}) + "\n")
+
+        db.init_db(db_path=self.db_path)
+        db.write_session(
+            {"id": "agy-sync-1", "cli_id": "antigravity", "workspace": ws_orig, "title": "Sync Orig", "mtime": 10.0, "msgs": 1},
+            db_path=self.db_path,
+        )
+        ops.transplant_conversations(["agy-sync-1"], ws_moved)
+
+        # Force active brain sync with a newer mtime on transcript.jsonl
+        orig_brain = config.BRAIN_DIR
+        config.BRAIN_DIR = brain
+        try:
+            ach_sync.sync_active_sessions_to_db(force=True)
+        finally:
+            config.BRAIN_DIR = orig_brain
+
+        by_id = {r["id"]: r for r in db.read_sessions(db_path=self.db_path)}
+        self.assertEqual(by_id["agy-sync-1"]["original_workspace"], os.path.abspath(ws_orig))
+
+    def test_mv_group_mixed_antigravity_and_claude_code(self):
+        ws_old = os.path.join(self.tmpdir.name, "mix_old")
+        ws_cc = os.path.join(self.tmpdir.name, "mix_cc")
+        ws_new = os.path.join(self.tmpdir.name, "mix_new")
+        for d in (ws_old, ws_cc, ws_new):
+            os.makedirs(d, exist_ok=True)
+
+        db.init_db(db_path=self.db_path)
+        db.write_session(
+            {"id": "mix-agy", "cli_id": "antigravity", "group": "MixGrp", "workspace": ws_old, "title": "Agy", "mtime": 100.0, "msgs": 1},
+            db_path=self.db_path,
+        )
+        db.write_session(
+            {"id": "mix-cc", "cli_id": "claude-code", "group": "MixGrp", "workspace": ws_cc, "title": "CC", "mtime": 101.0, "msgs": 1},
+            db_path=self.db_path,
+        )
+
+        with patch("ach.cli.get_all_chats", side_effect=lambda: db.read_sessions(db_path=self.db_path)):
+            cli.main(["mv", "-g", "MixGrp", ws_new])
+
+        by_id = {r["id"]: r for r in db.read_sessions(db_path=self.db_path)}
+        self.assertEqual(by_id["mix-agy"]["workspace"], os.path.abspath(ws_new))
+        self.assertEqual(by_id["mix-cc"]["workspace"], ws_cc)
+        self.assertEqual(db.get_group_workspace("MixGrp", db_path=self.db_path), os.path.abspath(ws_new))
+
 
 if __name__ == "__main__":
     unittest.main()
