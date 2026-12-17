@@ -92,6 +92,14 @@ ach doctor --json             # Environment, SQLite WAL/FTS5, and adapter diagno
 
 ---
 
+## Support
+
+- **Troubleshooting:** Run `ach doctor --json` first to inspect your SQLite/FTS5, adapter, and skill status (no transcripts or secrets are included).
+- **Bugs & Ideas:** Open an issue on [GitHub Issues](https://github.com/AshraArc/ach-cli/issues) and include your `ach doctor --json` output.
+- **Sponsor:** If `ach` saves you time, you can support ongoing development via [GitHub Sponsors](https://github.com/sponsors/AshraArc).
+
+---
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
