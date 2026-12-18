@@ -1,4 +1,4 @@
-# Ach!
+# <img src="docs/logo.svg" width="34" height="34" align="absmiddle" alt="ach logo"> ach
 
 **Search, resume, and safely hand off AI coding sessions across Claude Code, Codex, Gemini CLI, Antigravity, and Aider.**
 
@@ -84,11 +84,51 @@ ach doctor --json             # Environment, SQLite WAL/FTS5, and adapter diagno
 
 ## Architecture & Security
 
-- **SQLite WAL + FTS5 (`sessions_fts`)**: Sub-4ms full-text search with BM25 ranking, `PRAGMA user_version` schema migrations, and pre-migration WAL-safe backups.
-- **3-Stage Pre-Index Redactor**: Strips PEM private keys, known token prefixes, and high-entropy secret assignments before indexing or MCP/context output.
-- **Profile Isolation**: Separate SQLite databases per account/workspace via `profiles.toml`, `--profile <id>`, or `--all-profiles`.
-- **Integrity-Verified Remote Delta Sync**: `ach sync --remote --remote-dir <path>` pushes hash-chained JSON envelopes per device and verifies chains fail-closed on pull while respecting tombstones.
-- **Optional Extras**: `pip install "ach-cli[crypto]"` (SQLCipher + keyring), `ach-cli[watch]` (`watchdog`), `ach-cli[mcp]`.
+- **SQLite WAL + FTS5 (`sessions_fts`, Schema v4):** Sub-4ms full-text search across `cli_id`, titles, groups, workspaces, and redacted transcripts with BM25 ranking, `PRAGMA user_version` migrations, pre-migration WAL-safe backups, `groups` default workspaces, `deleted_sessions` tombstones, and `workspace_moves` undo history.
+- **3-Stage Pre-Index Redactor:** Strips PEM private keys, known token prefixes, and high-entropy secret assignments before indexing or MCP/context output.
+- **Profile Isolation:** Separate SQLite databases per account/workspace via `profiles.toml`, `--profile <id>`, or `--all-profiles`.
+- **Integrity-Verified Remote Delta Sync:** `ach sync --remote --remote-dir <path>` pushes hash-chained JSON envelopes per device and verifies chains fail-closed on pull while respecting tombstones.
+- **Optional Extras:** `pip install "ach-cli[crypto]"` (SQLCipher + keyring), `ach-cli[watch]` (`watchdog`), `ach-cli[mcp]`.
+
+### Directory Structure
+
+```text
+ach-cli/
+├── ach.py                      # Thin UTF-8 executable shim delegating to ach.cli:main
+├── pyproject.toml              # Zero-dependency core package metadata (v3.1.0)
+├── plugin.json                 # Antigravity plugin manifest
+├── get.sh / get.ps1            # One-line POSIX & Windows installers (auto-registers SKILL.md)
+├── ach/
+│   ├── __main__.py             # Enables `python -m ach`
+│   ├── cli.py                  # Argparse CLI, subcommands (context, mcp, skill, sync, watch, undo, ...)
+│   ├── tui.py                  # Split-pane curses fuzzy TUI + classic menu fallback
+│   ├── db.py                   # SQLite WAL + FTS5 engine, schema v4 migrations, groups & move log
+│   ├── sync.py                 # Antigravity brain sync + throttled incremental multi-CLI auto-sync
+│   ├── sync_remote.py          # Bidirectional hash-chained delta envelopes + HLC LWW merge
+│   ├── ops.py                  # Terminal table, adapter-aware resume, export, smart_group, mv/revert/undo
+│   ├── context.py              # Token-budgeted, git-drift-aware, nonce-fenced context handoff
+│   ├── redactor.py             # 3-stage pre-index secret redaction pipeline
+│   ├── mcp_server.py           # Local single-profile JSON-RPC 2.0 MCP stdio server
+│   ├── skills.py               # Canonical SKILL.md + cross-CLI auto-registration installer
+│   ├── lifecycle.py            # init, doctor, backup, reindex, prune, stats, sync_adapters
+│   ├── watcher.py              # Multi-CLI background transcript watcher + PIDFile
+│   ├── profiles.py             # Multi-account profile isolation & anti-hijack loader
+│   ├── crypto.py               # Optional SQLCipher + OS keyring integration
+│   ├── locking.py              # Cross-platform advisory FileLock
+│   ├── completions.py          # Shell completions (bash, zsh, fish, pwsh)
+│   ├── config.py               # Paths & environment configuration
+│   └── adapters/               # Multi-CLI transcript adapters (parse, resume_cmd, watch_roots)
+│       ├── base.py             # NormalizedSession / NormalizedTurn / BaseAdapter
+│       ├── antigravity.py
+│       ├── claude_code.py
+│       ├── codex.py
+│       ├── gemini_cli.py
+│       └── aider.py
+├── skills/ach/SKILL.md         # Canonical cross-CLI skill definition
+├── docs/                       # GitHub Pages site (index.html, logo.svg)
+├── scripts/                    # Reproducible demo data seeder & VHS recording scripts
+└── tests/                      # 91 cross-platform unit & regression tests
+```
 
 ---
 
