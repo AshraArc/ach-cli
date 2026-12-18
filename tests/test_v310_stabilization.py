@@ -793,6 +793,50 @@ class TestV310Stabilization(unittest.TestCase):
         self.assertEqual(res, "fallback_ok")
         self.assertEqual(fallback_called, [True])
 
+    def test_cli_main_empty_argv_and_menu_flag(self):
+        with patch("ach.cli.run_fuzzy_tui") as mock_fuzzy, patch.dict(os.environ, {"ACH_TUI": ""}):
+            cli.main([])
+            mock_fuzzy.assert_called_once()
+        with patch("ach.cli.run_tui") as mock_classic:
+            cli.main(["-m"])
+            mock_classic.assert_called_once()
+
+    def test_smart_group_numeric_indices_and_per_adapter_counts(self):
+        from ach import lifecycle
+
+        ws1 = os.path.join(self.tmpdir.name, "sg_ws1")
+        ws2 = os.path.join(self.tmpdir.name, "sg_ws2")
+        os.makedirs(ws1, exist_ok=True)
+        os.makedirs(ws2, exist_ok=True)
+
+        db.init_db(db_path=self.db_path)
+        for i, mtime in enumerate((400.0, 300.0, 200.0, 100.0), 1):
+            db.write_session(
+                {"id": f"sess-{i}", "cli_id": "antigravity", "workspace": ws1, "title": f"S{i}", "mtime": mtime, "msgs": 1},
+                db_path=self.db_path,
+            )
+
+        with patch("ach.ops.get_all_chats", side_effect=lambda: db.read_sessions(db_path=self.db_path)):
+            ops.smart_group("backend", ids=["2", "4"], target_dir=ws2)
+
+        by_id = {r["id"]: r for r in db.read_sessions(db_path=self.db_path)}
+        self.assertEqual(by_id["sess-2"]["group"], "backend")
+        self.assertEqual(by_id["sess-4"]["group"], "backend")
+        self.assertNotEqual(by_id["sess-1"]["group"], "backend")
+
+        # Verify per_adapter only includes adapters with >= 1 synced session
+        with patch.dict(
+            os.environ,
+            {
+                "AGY_BRAIN_DIR": os.path.join(self.tmpdir.name, "empty_agy"),
+                "CLAUDE_CONFIG_DIR": os.path.join(self.tmpdir.name, "empty_cc"),
+                "CODEX_HOME": os.path.join(self.tmpdir.name, "empty_codex"),
+                "GEMINI_CLI_HOME": os.path.join(self.tmpdir.name, "empty_gem"),
+            },
+        ):
+            res = lifecycle.sync_adapters(cli_filter="all", db_path=self.db_path, profile={"id": "default", "root_paths": []})
+            self.assertEqual(res["per_adapter"], {})
+
 
 if __name__ == "__main__":
     unittest.main()

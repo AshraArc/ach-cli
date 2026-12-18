@@ -150,14 +150,21 @@ def smart_group(group_name, ids=None, query=None, max_age_seconds=None, target_d
     now_ts = datetime.now().timestamp()
     matched_chats = []
 
-    for c in chats:
+    for idx, c in enumerate(chats, 1):
         match = True
         if max_age_seconds is not None and (now_ts - c["mtime"]) > max_age_seconds:
             match = False
         if query and (query.lower() not in c["title"].lower() and query.lower() not in c["group"].lower()):
             match = False
-        if ids and c["id"] not in ids:
-            match = False
+        if ids:
+            id_matched = any(
+                (str(tok).isdigit() and int(tok) == idx)
+                or c["id"] == str(tok)
+                or c["id"].startswith(str(tok))
+                for tok in ids
+            )
+            if not id_matched:
+                match = False
         if match:
             matched_chats.append(c)
 

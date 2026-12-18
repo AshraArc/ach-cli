@@ -43,8 +43,10 @@ def sync_adapters(
         adapters = list_adapters()
 
     synced = 0
+    per_adapter: Dict[str, int] = {}
     errors: List[str] = []
     for adapter in adapters:
+        adapter_synced = 0
         try:
             sources = adapter.detect_sources(profile=profile)
             for src in sources:
@@ -67,6 +69,7 @@ def sync_adapters(
                         db_path=target_db,
                     )
                     synced += 1
+                    adapter_synced += 1
                 except Exception as exc:
                     msg = f"{adapter.cli_id} failed on {src}: {exc}"
                     logger.warning(msg)
@@ -75,8 +78,15 @@ def sync_adapters(
             msg = f"{adapter.cli_id} detect_sources failed: {exc}"
             logger.warning(msg)
             errors.append(msg)
+        if adapter_synced > 0:
+            per_adapter[adapter.cli_id] = adapter_synced
 
-    return {"synced": synced, "adapters_run": [a.cli_id for a in adapters], "errors": errors}
+    return {
+        "synced": synced,
+        "adapters_run": [a.cli_id for a in adapters],
+        "per_adapter": per_adapter,
+        "errors": errors,
+    }
 
 
 def detect_installed_clis() -> List[str]:

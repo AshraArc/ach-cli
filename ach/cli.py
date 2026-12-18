@@ -437,7 +437,7 @@ EXAMPLES:
     )
     parser.add_argument("-v", "--version", action="store_true", help="Show version information")
     parser.add_argument("-l", "--list", action="store_true", help="Show 15 most recent chats")
-    parser.add_argument("--menu", action="store_true", help="Launch classic interactive menu")
+    parser.add_argument("-m", "--menu", action="store_true", help="Launch classic interactive menu")
     parser.add_argument("-a", "--all", "--list-all", dest="list_all", action="store_true", help="Show complete uncapped history")
     parser.add_argument("-s", "--search", "--search-cli", dest="search", metavar="QUERY", help="Full-text search (FTS5) across titles, history, and notebooks")
     parser.add_argument("--days", type=_positive_float, metavar="N", help="Filter chats from the last N days")
@@ -577,7 +577,14 @@ def main(argv=None):
             except ValueError as exc:
                 print(f"Error: {exc}", file=sys.stderr)
                 sys.exit(2)
-            print(f"{_ok()} Synced {res['synced']} session(s) across {', '.join(res['adapters_run'])}.")
+            if "per_adapter" in res:
+                if res["per_adapter"]:
+                    summary = ", ".join(f"{k} ({v})" for k, v in res["per_adapter"].items())
+                    print(f"{_ok()} Synced {res['synced']} session(s) from {summary}.")
+                else:
+                    print(f"{_ok()} Synced 0 session(s) (no transcripts found on this machine).")
+            else:
+                print(f"{_ok()} Synced {res['synced']} session(s) across {', '.join(res['adapters_run'])}.")
             if ns.remote or ns.push or ns.pull or ns.remote_dir:
                 remote_dir = (ns.remote_dir or os.environ.get("ACH_REMOTE_DIR", "")).strip()
                 if not remote_dir:
@@ -802,7 +809,7 @@ def main(argv=None):
 
     if not raw_argv:
         setup_logging(False)
-        if args.menu or os.environ.get("ACH_TUI", "").strip().lower() == "classic":
+        if os.environ.get("ACH_TUI", "").strip().lower() == "classic":
             run_tui()
         else:
             run_fuzzy_tui()
@@ -811,6 +818,10 @@ def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(raw_argv)
     setup_logging(args.verbose)
+
+    if args.menu:
+        run_tui()
+        return
 
     if args.version:
         print(f"ach v{VERSION} — Archive Chat History")
