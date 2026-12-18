@@ -64,14 +64,6 @@ ach doctor --json             # Environment, SQLite WAL/FTS5, and adapter diagno
 
 ---
 
-## Agent Automation (MCP & Skills)
-
-Give Claude Code, Codex, Gemini CLI, and Antigravity safe, secret-redacted recall over your past sessions via `ach skill install` and the single-profile local MCP server (`ach mcp`):
-
-![ach agent MCP & skills demo](docs/agent-demo.gif)
-
----
-
 ## How ach Compares
 
 | Capability | **ach** | Native `--resume` | Plain Transcript Searchers |
