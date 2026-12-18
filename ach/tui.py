@@ -1017,14 +1017,7 @@ def should_use_fuzzy_tui(term=None, is_tty=None, has_curses=None):
         return False
     if has_curses is None:
         try:
-            os.environ.setdefault("ESCDELAY", "25")
-    import curses
-
-    if hasattr(curses, "set_escdelay"):
-        try:
-            curses.set_escdelay(25)
-        except Exception:
-            pass  # noqa: F401
+            import curses  # noqa: F401
             has_curses = True
         except ImportError:
             has_curses = False
