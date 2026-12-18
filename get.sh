@@ -95,4 +95,5 @@ case ":$PATH:" in
     *) echo "Warning: $BIN_DIR is not in your PATH. Add 'export PATH=\"$BIN_DIR:\$PATH\"' to your shell profile." ;;
 esac
 
+python3 "$INSTALL_BASE/ach.py" skill install >/dev/null 2>&1 || true
 echo "✔ Installed ${CMD_PREFIX}, ${CMD_PREFIX}-h, ${CMD_PREFIX}-m to $BIN_DIR"

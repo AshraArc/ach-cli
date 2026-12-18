@@ -197,8 +197,8 @@ def sync_active_sessions_to_db(conn=None, force=False):
             conn.execute("BEGIN IMMEDIATE;")
             cur = conn.cursor()
             existing_rows = {
-                r[0]: (r[1], r[2], r[3])
-                for r in cur.execute("SELECT conversation_id, last_modified_time, group_name, title FROM sessions;").fetchall()
+                r[0]: (r[1], r[2], r[3], r[4])
+                for r in cur.execute("SELECT conversation_id, last_modified_time, group_name, title, original_workspace FROM sessions;").fetchall()
             }
 
             deleted_ids = set()
@@ -217,6 +217,7 @@ def sync_active_sessions_to_db(conn=None, force=False):
                     title = existing_title or (prompt[:45] + ("..." if len(prompt) > 45 else ""))
                     group = existing[1] if existing and existing[1] else "General"
                     ws = workspaces.get(cid) or infer_workspace(cid) or ""
+                    orig_ws = (existing[3] if existing and existing[3] else "") or ws
                     dt = datetime.fromtimestamp(mtime)
                     iso_time = dt.isoformat()
                     rel_label = get_relative_date_label(dt, now)
@@ -224,12 +225,12 @@ def sync_active_sessions_to_db(conn=None, force=False):
                     cur.execute(
                         """
                         INSERT OR REPLACE INTO sessions
-                        (conversation_id, timestamp, relative_time, title, group_name, workspace, step_count, last_modified_time)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+                        (conversation_id, timestamp, relative_time, title, group_name, workspace, step_count, last_modified_time, cli_id, source_path, original_workspace)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                         """,
-                        (cid, iso_time, rel_label, title, group, ws, turns, mtime),
+                        (cid, iso_time, rel_label, title, group, ws, turns, mtime, "antigravity", fpath or "", orig_ws),
                     )
-                    update_fts_entry(conn, cid, title, group, ws, content)
+                    update_fts_entry(conn, cid, title, group, ws, content, cli_id="antigravity")
         _LAST_BRAIN_SYNC_TS = now_ts
     except Exception as exc:
         logger.debug("Error syncing active brain sessions: %s", exc)
@@ -238,10 +239,77 @@ def sync_active_sessions_to_db(conn=None, force=False):
             conn.close()
 
 
+_LAST_ADAPTER_SYNC_TS = {}
+
+
+def sync_adapters_incremental(db_path=None, force=False, throttle_seconds=10.0):
+    """Lightweight mtime-aware incremental sync across non-Antigravity adapters."""
+    if os.environ.get("ACH_NO_AUTO_SYNC") == "1":
+        return 0
+    target_db = db_path or config.HISTORY_DB
+    db_key = os.path.abspath(target_db)
+    now_ts = time.time()
+    last_ts = _LAST_ADAPTER_SYNC_TS.get(db_key, 0.0)
+    if not force and (now_ts - last_ts) < throttle_seconds:
+        return 0
+    _LAST_ADAPTER_SYNC_TS[db_key] = now_ts
+
+    try:
+        from .adapters import list_adapters
+        from .db import write_session
+        from .redactor import redact_secrets
+
+        existing_mtimes = {}
+        for s in read_sessions(db_path=target_db):
+            sp = s.get("source_path") or ""
+            if sp:
+                existing_mtimes[os.path.abspath(sp)] = float(s.get("mtime", 0.0))
+
+        synced = 0
+        for adapter in list_adapters():
+            if adapter.cli_id == "antigravity":
+                continue
+            try:
+                sources = adapter.detect_sources()
+            except Exception:
+                continue
+            for src in sources:
+                try:
+                    abs_src = os.path.abspath(src)
+                    src_mtime = os.path.getmtime(src)
+                    prev_mtime = existing_mtimes.get(abs_src)
+                    if prev_mtime is not None and abs(src_mtime - prev_mtime) < 1.0:
+                        continue
+                    sess = adapter.parse(src)
+                    if not sess:
+                        continue
+                    write_session(
+                        {
+                            "id": sess.native_id,
+                            "mtime": sess.updated_at or sess.source_mtime or src_mtime,
+                            "msgs": sess.turn_count,
+                            "group": os.path.basename(sess.workspace_path) if sess.workspace_path else "General",
+                            "title": redact_secrets(sess.title),
+                            "workspace": sess.workspace_path,
+                            "cli_id": sess.cli_id,
+                            "source_path": sess.source_path,
+                            "content": redact_secrets(sess.full_text()),
+                        },
+                        db_path=target_db,
+                    )
+                    synced += 1
+                except Exception:
+                    continue
+        return synced
+    except Exception:
+        return 0
+
+
 def get_all_chats():
     init_db()
     sync_antigravity_summaries_db()
     sync_active_sessions_to_db()
+    sync_adapters_incremental()
 
     records = read_sessions()
     now = datetime.now()

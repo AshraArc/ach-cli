@@ -10,7 +10,7 @@ from . import config
 from .config import get_relative_date_label, logger
 from .redactor import redact_secrets
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 
 def get_db_connection(db_path=None, read_only=False, encrypted=False, profile_id=None, key=None):
@@ -102,7 +102,8 @@ def init_db(conn=None, db_path=None):
                 step_count INTEGER NOT NULL DEFAULT 0,
                 last_modified_time REAL NOT NULL DEFAULT 0.0,
                 cli_id TEXT NOT NULL DEFAULT 'antigravity',
-                source_path TEXT NOT NULL DEFAULT ''
+                source_path TEXT NOT NULL DEFAULT '',
+                original_workspace TEXT NOT NULL DEFAULT ''
             );
 
             """)
@@ -113,22 +114,91 @@ def init_db(conn=None, db_path=None):
                 conn.execute("ALTER TABLE sessions ADD COLUMN cli_id TEXT NOT NULL DEFAULT 'antigravity';")
             if "source_path" not in existing_cols:
                 conn.execute("ALTER TABLE sessions ADD COLUMN source_path TEXT NOT NULL DEFAULT '';")
+            if "original_workspace" not in existing_cols:
+                conn.execute("ALTER TABLE sessions ADD COLUMN original_workspace TEXT NOT NULL DEFAULT '';")
+            conn.execute(
+                "UPDATE sessions SET original_workspace = workspace WHERE original_workspace = '' AND workspace != '';"
+            )
             conn.execute("CREATE TABLE IF NOT EXISTS deleted_sessions (conversation_id TEXT PRIMARY KEY, deleted_at REAL NOT NULL);")
+            conn.execute("""
+            CREATE TABLE IF NOT EXISTS groups (
+                group_name TEXT PRIMARY KEY,
+                default_workspace TEXT NOT NULL DEFAULT ''
+            );
+            """)
+            conn.execute("""
+            CREATE TABLE IF NOT EXISTS workspace_moves (
+                move_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                batch_id TEXT NOT NULL,
+                conversation_id TEXT NOT NULL,
+                prev_workspace TEXT NOT NULL,
+                new_workspace TEXT NOT NULL,
+                prev_group TEXT NOT NULL DEFAULT '',
+                new_group TEXT NOT NULL DEFAULT '',
+                moved_at REAL NOT NULL
+            );
+            """)
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_workspace_moves_batch ON workspace_moves(batch_id);")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_workspace_moves_cid ON workspace_moves(conversation_id, moved_at DESC);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_mtime ON sessions(last_modified_time DESC);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_group ON sessions(group_name);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_title ON sessions(title);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_cli ON sessions(cli_id);")
 
-            conn.execute("""
-            CREATE VIRTUAL TABLE IF NOT EXISTS sessions_fts USING fts5(
-                conversation_id UNINDEXED,
-                title,
-                group_name,
-                workspace,
-                content,
-                tokenize = 'unicode61 remove_diacritics 2'
-            );
-            """)
+            fts_exists = bool(
+                conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sessions_fts';"
+                ).fetchone()
+            )
+            fts_cols = (
+                {row[1] for row in conn.execute("PRAGMA table_info(sessions_fts);").fetchall()}
+                if fts_exists
+                else set()
+            )
+            if fts_exists and "cli_id" not in fts_cols:
+                old_content = {}
+                try:
+                    for row in conn.execute("SELECT conversation_id, content FROM sessions_fts;").fetchall():
+                        old_content[row[0]] = row[1] or ""
+                except Exception:
+                    pass
+                conn.execute("DROP TABLE sessions_fts;")
+                conn.execute("""
+                CREATE VIRTUAL TABLE sessions_fts USING fts5(
+                    conversation_id UNINDEXED,
+                    cli_id,
+                    title,
+                    group_name,
+                    workspace,
+                    content,
+                    tokenize = 'unicode61 remove_diacritics 2'
+                );
+                """)
+                for srow in conn.execute(
+                    "SELECT conversation_id, cli_id, title, group_name, workspace FROM sessions;"
+                ).fetchall():
+                    scid = srow[0]
+                    scli = srow[1] or "antigravity"
+                    stitle = redact_secrets(str(srow[2] or ""))
+                    sgrp = srow[3] or "General"
+                    sws = srow[4] or ""
+                    scont = redact_secrets(str(old_content.get(scid, "")))
+                    conn.execute(
+                        "INSERT INTO sessions_fts(conversation_id, cli_id, title, group_name, workspace, content) VALUES (?, ?, ?, ?, ?, ?);",
+                        (scid, scli, stitle, sgrp, sws, scont),
+                    )
+            else:
+                conn.execute("""
+                CREATE VIRTUAL TABLE IF NOT EXISTS sessions_fts USING fts5(
+                    conversation_id UNINDEXED,
+                    cli_id,
+                    title,
+                    group_name,
+                    workspace,
+                    content,
+                    tokenize = 'unicode61 remove_diacritics 2'
+                );
+                """)
 
             if current_ver < SCHEMA_VERSION:
                 conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION};")
@@ -137,20 +207,85 @@ def init_db(conn=None, db_path=None):
             conn.close()
 
 
-def update_fts_entry(conn, cid, title, group_name, workspace, content=""):
+def update_fts_entry(conn, cid, title, group_name, workspace, content="", cli_id="antigravity"):
     """Atomically updates the FTS5 virtual table for a given conversation (pre-index redacted)."""
     try:
         safe_title = redact_secrets(str(title or ""))
         safe_content = redact_secrets(str(content or ""))
+        safe_cli = str(cli_id or "antigravity")
         conn.execute("DELETE FROM sessions_fts WHERE conversation_id = ?;", (cid,))
         conn.execute(
-            "INSERT INTO sessions_fts(conversation_id, title, group_name, workspace, content) VALUES (?, ?, ?, ?, ?);",
-            (cid, safe_title, group_name, workspace, safe_content),
+            "INSERT INTO sessions_fts(conversation_id, cli_id, title, group_name, workspace, content) VALUES (?, ?, ?, ?, ?, ?);",
+            (cid, safe_cli, safe_title, group_name, workspace, safe_content),
         )
     except Exception as exc:
         logger.debug("Failed to update FTS entry for %s: %s", cid, exc)
 
 
+
+
+def get_group_workspace(group_name, db_path=None):
+    """Return stored default_workspace for group_name if valid, else infer most common valid workspace."""
+    if not group_name:
+        return ""
+    path = db_path if db_path else config.HISTORY_DB
+    if not os.path.exists(path):
+        return ""
+    init_db(db_path=path)
+    conn = get_db_connection(path, read_only=True)
+    try:
+        row = conn.execute(
+            "SELECT default_workspace FROM groups WHERE group_name = ?;", (group_name,)
+        ).fetchone()
+        if row and row["default_workspace"] and os.path.isdir(row["default_workspace"]):
+            return row["default_workspace"]
+        rows = conn.execute(
+            """
+            SELECT workspace, COUNT(*) AS cnt
+            FROM sessions
+            WHERE group_name = ? AND workspace != ''
+            GROUP BY workspace
+            ORDER BY cnt DESC;
+            """,
+            (group_name,),
+        ).fetchall()
+        for r in rows:
+            ws = r["workspace"]
+            if ws and os.path.isdir(ws):
+                return ws
+        return ""
+    except Exception:
+        return ""
+    finally:
+        conn.close()
+
+
+def set_group_workspace(group_name, workspace_path, db_path=None):
+    """Validate and persist default_workspace for group_name in groups table."""
+    if not group_name:
+        raise ValueError("Group name cannot be empty.")
+    if not workspace_path:
+        raise ValueError("Workspace path cannot be empty.")
+    abs_ws = os.path.abspath(os.path.expanduser(str(workspace_path).strip()))
+    if not os.path.isdir(abs_ws):
+        raise ValueError(f"Workspace directory does not exist: {abs_ws}")
+    path = db_path if db_path else config.HISTORY_DB
+    init_db(db_path=path)
+    conn = get_db_connection(path)
+    try:
+        with conn:
+            conn.execute("BEGIN IMMEDIATE;")
+            conn.execute(
+                """
+                INSERT INTO groups (group_name, default_workspace)
+                VALUES (?, ?)
+                ON CONFLICT(group_name) DO UPDATE SET default_workspace = excluded.default_workspace;
+                """,
+                (group_name, abs_ws),
+            )
+    finally:
+        conn.close()
+    return abs_ws
 
 
 def is_session_deleted(cid, db_path=None, conn=None):
@@ -222,7 +357,7 @@ def read_sessions(db_path=None):
     try:
         cur = conn.cursor()
         rows = cur.execute("""
-            SELECT conversation_id, last_modified_time, step_count, group_name, title, workspace, timestamp, relative_time, cli_id, source_path
+            SELECT conversation_id, last_modified_time, step_count, group_name, title, workspace, timestamp, relative_time, cli_id, source_path, original_workspace
             FROM sessions
             ORDER BY last_modified_time DESC;
         """).fetchall()
@@ -235,6 +370,7 @@ def read_sessions(db_path=None):
                 "group": r["group_name"] or "General",
                 "title": r["title"] or "Untitled Chat",
                 "workspace": r["workspace"] or "",
+                "original_workspace": r["original_workspace"] or r["workspace"] or "",
                 "timestamp": r["timestamp"] or "",
                 "relative_time": r["relative_time"] or "",
                 "cli_id": r["cli_id"] or "antigravity",
@@ -272,20 +408,26 @@ def write_session(session_dict, db_path=None):
         with conn:
             conn.execute("BEGIN IMMEDIATE;")
             existing = conn.execute(
-                "SELECT group_name FROM sessions WHERE conversation_id = ?;", (cid,)
+                "SELECT group_name, original_workspace FROM sessions WHERE conversation_id = ?;", (cid,)
             ).fetchone()
             if existing and existing["group_name"] and existing["group_name"] != "General":
                 if not group or group == "General":
                     group = existing["group_name"]
+            orig_ws = (
+                (existing["original_workspace"] if existing and existing["original_workspace"] else "")
+                or session_dict.get("original_workspace")
+                or ws
+                or ""
+            )
             conn.execute(
                 """
                 INSERT OR REPLACE INTO sessions
-                (conversation_id, timestamp, relative_time, title, group_name, workspace, step_count, last_modified_time, cli_id, source_path)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                (conversation_id, timestamp, relative_time, title, group_name, workspace, step_count, last_modified_time, cli_id, source_path, original_workspace)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """,
-                (cid, iso_time, rel_label, title, group, ws, msgs, mtime, cli_id, source_path),
+                (cid, iso_time, rel_label, title, group, ws, msgs, mtime, cli_id, source_path, orig_ws),
             )
-            update_fts_entry(conn, cid, title, group, ws, content)
+            update_fts_entry(conn, cid, title, group, ws, content, cli_id=cli_id)
     finally:
         conn.close()
 
@@ -324,7 +466,7 @@ def search_sessions_fts(query, db_path=None):
             """
             SELECT s.conversation_id, s.last_modified_time, s.step_count, s.group_name,
                    s.title, s.workspace, s.timestamp, s.relative_time, s.cli_id, s.source_path,
-                   snippet(sessions_fts, 4, '[', ']', '...', 18) AS match_snippet
+                   snippet(sessions_fts, 5, '[', ']', '...', 18) AS match_snippet
             FROM sessions_fts f
             JOIN sessions s ON f.conversation_id = s.conversation_id
             WHERE sessions_fts MATCH ?

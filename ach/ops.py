@@ -19,11 +19,28 @@ from .config import (
     sanitize_markdown,
     save_workspace,
 )
-from .db import get_db_connection, init_db, search_sessions_fts, update_fts_entry
+from .db import (
+    get_db_connection,
+    get_group_workspace,
+    init_db,
+    search_sessions_fts,
+    set_group_workspace,
+    update_fts_entry,
+)
 from .locking import FileLock
 from .sync import extract_transcript_full_content, get_all_chats
 
 _VALID_CID_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_-]{0,127}\Z")
+
+
+def _ok():
+    """Return a checkmark if stdout can encode it, otherwise an ASCII-safe fallback."""
+    enc = getattr(sys.stdout, "encoding", None) or "utf-8"
+    try:
+        "✔".encode(enc)
+        return "✔"
+    except Exception:
+        return "[OK]"
 
 
 def render_terminal_table(chats, limit=None):
@@ -38,7 +55,15 @@ def render_terminal_table(chats, limit=None):
 
     displayed = chats if limit is None else chats[:limit]
 
-    avail = term_width - 41
+    _TOOL_SHORT = {
+        "antigravity": "agy",
+        "claude-code": "claude",
+        "codex": "codex",
+        "gemini-cli": "gemini",
+        "aider": "aider",
+    }
+
+    avail = term_width - 49
     if avail >= 36:
         ws_width = max(12, min(22, avail // 3))
         title_width = avail - ws_width
@@ -49,14 +74,16 @@ def render_terminal_table(chats, limit=None):
     divider = "-" * term_width
     print(divider)
     if ws_width > 0:
-        header = f"{'#':<4} {'Period':<12} {'Time':<7} {'Group':<12} {'Msgs':<6} {'Workspace':<{ws_width}} {'Title':<{title_width}}"
+        header = f"{'#':<4} {'Tool':<7} {'Period':<12} {'Time':<7} {'Group':<12} {'Msgs':<6} {'Workspace':<{ws_width}} {'Title':<{title_width}}"
     else:
-        header = f"{'#':<4} {'Period':<12} {'Time':<7} {'Group':<12} {'Msgs':<6} {'Title':<{title_width}}"
+        header = f"{'#':<4} {'Tool':<7} {'Period':<12} {'Time':<7} {'Group':<12} {'Msgs':<6} {'Title':<{title_width}}"
     print(header)
     print(divider)
 
     for idx, c in enumerate(displayed, 1):
         num_str = f"{idx:<4}"
+        cli_raw = str(c.get("cli_id") or "antigravity")
+        tool_lbl = _TOOL_SHORT.get(cli_raw, cli_raw)[:7]
         period = (c.get("time_label", "") or "")[:11]
         time_str = (c.get("exact_time", "") or "")[:6]
         group_raw = str(c.get("group", "General") or "General")
@@ -70,9 +97,9 @@ def render_terminal_table(chats, limit=None):
             raw_ws = str(c.get("workspace", "") or "")
             ws_base = os.path.basename(raw_ws.rstrip("/\\")) if raw_ws else "-"
             ws = (ws_base[: ws_width - 3] + "...") if len(ws_base) > ws_width else ws_base
-            row = f"{num_str} {period:<12} {time_str:<7} {group:<12} {msgs:<6} {ws:<{ws_width}} {title:<{title_width}}"
+            row = f"{num_str} {tool_lbl:<7} {period:<12} {time_str:<7} {group:<12} {msgs:<6} {ws:<{ws_width}} {title:<{title_width}}"
         else:
-            row = f"{num_str} {period:<12} {time_str:<7} {group:<12} {msgs:<6} {title:<{title_width}}"
+            row = f"{num_str} {tool_lbl:<7} {period:<12} {time_str:<7} {group:<12} {msgs:<6} {title:<{title_width}}"
 
         print(row)
 
@@ -99,18 +126,29 @@ def set_chat_title(cid, new_title):
         finally:
             conn.close()
 
-    print(f"✔ Abstracted title saved: '{sanitized_title}'")
+    print(f"{_ok()} Abstracted title saved: '{sanitized_title}'")
 
 
-def smart_group(group_name, ids=None, query=None, max_age_seconds=None):
+def smart_group(group_name, ids=None, query=None, max_age_seconds=None, target_dir=None, migrate=True):
     if not group_name:
         return
     sanitized_group = str(group_name).replace("\t", " ").replace("\n", " ").replace("\r", " ").strip()
     if not sanitized_group:
         return
+
+    init_db()
+    if target_dir:
+        group_ws = set_group_workspace(sanitized_group, target_dir)
+    else:
+        group_ws = get_group_workspace(sanitized_group)
+        if not group_ws:
+            cwd_ws = os.path.abspath(os.getcwd())
+            if os.path.isdir(cwd_ws):
+                group_ws = set_group_workspace(sanitized_group, cwd_ws)
+
     chats = get_all_chats()
     now_ts = datetime.now().timestamp()
-    matching_ids = set()
+    matched_chats = []
 
     for c in chats:
         match = True
@@ -121,13 +159,14 @@ def smart_group(group_name, ids=None, query=None, max_age_seconds=None):
         if ids and c["id"] not in ids:
             match = False
         if match:
-            matching_ids.add(c["id"])
+            matched_chats.append(c)
 
-    if not matching_ids:
+    if not matched_chats:
         print(f"No chats matched criteria for group '{sanitized_group}'.")
         return
 
-    init_db()
+    matching_ids = [c["id"] for c in matched_chats]
+    prev_groups = {c["id"]: c.get("group", "General") for c in matched_chats}
     with FileLock(config.LOCK_FILE):
         conn = get_db_connection()
         try:
@@ -139,7 +178,45 @@ def smart_group(group_name, ids=None, query=None, max_age_seconds=None):
         finally:
             conn.close()
 
-    print(f"✔ Successfully assigned {len(matching_ids)} session(s) to group '{sanitized_group}'.")
+    migrated_count = 0
+    skipped_non_agy = 0
+    if migrate and group_ws and os.path.isdir(group_ws):
+        from .adapters import get_adapter
+
+        to_migrate = []
+        norm_group_ws = os.path.normcase(os.path.abspath(group_ws))
+        for c in matched_chats:
+            cli_id = c.get("cli_id") or "antigravity"
+            adapter = get_adapter(cli_id)
+            can_tx = adapter.capabilities.can_transplant if adapter is not None else (cli_id == "antigravity")
+            if not can_tx:
+                skipped_non_agy += 1
+                continue
+            cur_ws = c.get("workspace") or ""
+            norm_cur = os.path.normcase(os.path.abspath(cur_ws)) if cur_ws else ""
+            if norm_cur != norm_group_ws:
+                to_migrate.append(c["id"])
+
+        if to_migrate:
+            migrated_count, _ = transplant_conversations(
+                to_migrate,
+                group_ws,
+                prev_groups=prev_groups,
+                new_group=sanitized_group,
+            )
+
+    if skipped_non_agy > 0:
+        print(
+            f"Note: {skipped_non_agy} non-Antigravity session(s) kept their original workspace "
+            "(native transplant unsupported)."
+        )
+    if migrated_count > 0:
+        print(
+            f"{_ok()} Successfully assigned {len(matching_ids)} session(s) to group '{sanitized_group}' "
+            f"and migrated {migrated_count} session(s) to {group_ws}."
+        )
+    else:
+        print(f"{_ok()} Successfully assigned {len(matching_ids)} session(s) to group '{sanitized_group}'.")
 
 
 def validate_conversation_id(cid):
@@ -387,7 +464,15 @@ def purge_chats_from_all_storage(cids, *, agy_cli_dir=None, brain_dir=None, forc
     return report if return_report else len(valid_cids)
 
 
-def transplant_conversations(cids, new_workspace, target_db_path=None):
+def transplant_conversations(
+    cids,
+    new_workspace,
+    target_db_path=None,
+    batch_id=None,
+    prev_groups=None,
+    new_group=None,
+    record_history=True,
+):
     """Transplants conversations across directories/workspaces."""
     if not cids:
         return 0, None
@@ -398,7 +483,29 @@ def transplant_conversations(cids, new_workspace, target_db_path=None):
     if not os.path.isdir(abs_ws):
         raise ValueError(f"Target workspace directory does not exist: {abs_ws}")
 
+    import uuid
     cid_list = list(cids)
+    eff_batch_id = batch_id or uuid.uuid4().hex[:12]
+    prev_groups_map = dict(prev_groups or {})
+    try:
+        from .adapters import get_adapter
+        from .db import read_sessions
+
+        sess_by_id = {s.get("id"): s for s in read_sessions()}
+        for cid in cid_list:
+            rec = sess_by_id.get(cid)
+            if rec:
+                cli_id = rec.get("cli_id") or "antigravity"
+                adapter = get_adapter(cli_id)
+                if adapter is not None and not adapter.capabilities.can_transplant:
+                    raise ValueError(
+                        f"Workspace transplant is only supported for Antigravity sessions "
+                        f"(session '{cid}' belongs to '{cli_id}')."
+                    )
+    except ValueError:
+        raise
+    except Exception:
+        pass
     ws_uri_json = json.dumps(["file://" + abs_ws])
 
     home = os.path.expanduser("~")
@@ -441,8 +548,14 @@ def transplant_conversations(cids, new_workspace, target_db_path=None):
                 logger.debug("Transplant summaries DB open failed: %s", exc)
 
     all_dirs = get_all_data_dirs()
+    hdb_candidates = []
+    if config.HISTORY_DB and os.path.exists(config.HISTORY_DB):
+        hdb_candidates.append(os.path.abspath(config.HISTORY_DB))
     for d in all_dirs:
-        hdb = os.path.join(d, "history.db")
+        cand = os.path.abspath(os.path.join(d, "history.db"))
+        if os.path.exists(cand) and cand not in hdb_candidates:
+            hdb_candidates.append(cand)
+    for hdb in hdb_candidates:
         if os.path.exists(hdb):
             try:
                 conn_h = get_db_connection(hdb)
@@ -453,19 +566,43 @@ def transplant_conversations(cids, new_workspace, target_db_path=None):
                     t_names = {row[0] for row in cur_h.fetchall()}
                     for cid in cid_list:
                         if "sessions" in t_names:
+                            prev_row = cur_h.execute(
+                                "SELECT workspace, original_workspace, group_name FROM sessions WHERE conversation_id = ?;",
+                                (cid,),
+                            ).fetchone()
+                            prev_ws = (prev_row[0] if prev_row else "") or ""
+                            orig_ws = (prev_row[1] if prev_row else "") or ""
+                            cur_grp = (prev_row[2] if prev_row else "") or ""
+                            if not orig_ws and prev_ws:
+                                cur_h.execute(
+                                    "UPDATE sessions SET original_workspace = ? WHERE conversation_id = ?;",
+                                    (prev_ws, cid),
+                                )
                             cur_h.execute(
                                 "UPDATE sessions SET workspace = ? WHERE conversation_id = ?;",
                                 (abs_ws, cid),
                             )
+                            if record_history and "workspace_moves" in t_names:
+                                p_grp = prev_groups_map.get(cid, cur_grp)
+                                n_grp = new_group if new_group is not None else cur_grp
+                                cur_h.execute(
+                                    """
+                                    INSERT INTO workspace_moves
+                                    (batch_id, conversation_id, prev_workspace, new_workspace, prev_group, new_group, moved_at)
+                                    VALUES (?, ?, ?, ?, ?, ?, ?);
+                                    """,
+                                    (eff_batch_id, cid, prev_ws, abs_ws, p_grp, n_grp, time.time()),
+                                )
                         if "sessions_fts" in t_names:
                             row = cur_h.execute(
-                                "SELECT title, group_name FROM sessions WHERE conversation_id = ?;",
+                                "SELECT title, group_name, cli_id FROM sessions WHERE conversation_id = ?;",
                                 (cid,),
                             ).fetchone()
-                            t = row["title"] if row else ""
-                            g = row["group_name"] if row else ""
+                            t = row[0] if row else ""
+                            g = row[1] if row else ""
+                            c_cli = (row[2] if row else None) or "antigravity"
                             _, _, content = extract_transcript_full_content(cid)
-                            update_fts_entry(conn_h, cid, t, g, abs_ws, content)
+                            update_fts_entry(conn_h, cid, t, g, abs_ws, content, cli_id=c_cli)
                 conn_h.close()
             except Exception as exc:
                 logger.debug("Transplant history.db update failed: %s", exc)
@@ -474,6 +611,140 @@ def transplant_conversations(cids, new_workspace, target_db_path=None):
         save_workspace(cid, abs_ws)
 
     return len(cid_list), abs_ws
+
+
+def revert_conversations(cids, restore_group=False):
+    """Revert each conversation in cids back to its original_workspace."""
+    import uuid
+    from .db import read_sessions
+
+    init_db()
+    cid_list = list(cids or [])
+    if not cid_list:
+        return {"reverted": 0, "unchanged": 0, "warnings": [], "destinations": {}}
+
+    sess_by_id = {s.get("id"): s for s in read_sessions()}
+    conn = get_db_connection(read_only=True)
+    earliest_prev = {}
+    try:
+        for cid in cid_list:
+            row = conn.execute(
+                "SELECT prev_workspace FROM workspace_moves WHERE conversation_id = ? ORDER BY move_id ASC LIMIT 1;",
+                (cid,),
+            ).fetchone()
+            if row and row["prev_workspace"]:
+                earliest_prev[cid] = row["prev_workspace"]
+    except Exception:
+        pass
+    finally:
+        conn.close()
+
+    by_dest = {}
+    unchanged = 0
+    warnings = []
+    for cid in cid_list:
+        rec = sess_by_id.get(cid)
+        if not rec:
+            warnings.append(f"Session '{cid}' not found.")
+            continue
+        cur_ws = rec.get("workspace") or ""
+        orig_ws = rec.get("original_workspace") or earliest_prev.get(cid) or ""
+        if not orig_ws:
+            unchanged += 1
+            continue
+        if cur_ws and os.path.normcase(os.path.abspath(cur_ws)) == os.path.normcase(os.path.abspath(orig_ws)):
+            unchanged += 1
+            continue
+        if not os.path.isdir(orig_ws):
+            warnings.append(f"Original folder no longer exists for '{cid}': {orig_ws}")
+            continue
+        by_dest.setdefault(orig_ws, []).append(cid)
+
+    reverted = 0
+    destinations = {}
+    batch_id = uuid.uuid4().hex[:12]
+    for dest, dest_cids in by_dest.items():
+        try:
+            cnt, final_ws = transplant_conversations(
+                dest_cids,
+                dest,
+                batch_id=batch_id,
+                record_history=True,
+            )
+            reverted += cnt
+            destinations[final_ws] = cnt
+        except Exception as exc:
+            warnings.append(f"Failed reverting {len(dest_cids)} session(s) to {dest}: {exc}")
+
+    return {
+        "reverted": reverted,
+        "unchanged": unchanged,
+        "warnings": warnings,
+        "destinations": destinations,
+    }
+
+
+def undo_last_move():
+    """Undo the most recent workspace_moves batch (restoring workspaces and groups)."""
+    init_db()
+    conn = get_db_connection()
+    try:
+        latest = conn.execute(
+            "SELECT batch_id FROM workspace_moves ORDER BY move_id DESC LIMIT 1;"
+        ).fetchone()
+        if not latest:
+            return {"undone": 0, "batch_id": "", "warnings": []}
+        batch_id = latest["batch_id"]
+        rows = conn.execute(
+            """
+            SELECT conversation_id, prev_workspace, new_workspace, prev_group, new_group
+            FROM workspace_moves
+            WHERE batch_id = ?
+            ORDER BY move_id DESC;
+            """,
+            (batch_id,),
+        ).fetchall()
+    finally:
+        conn.close()
+
+    warnings = []
+    undone = 0
+    by_dest = {}
+    group_restores = []
+
+    for r in rows:
+        cid = r["conversation_id"]
+        prev_ws = r["prev_workspace"] or ""
+        prev_grp = r["prev_group"] or ""
+        new_grp = r["new_group"] or ""
+        if prev_grp != new_grp and prev_grp:
+            group_restores.append((cid, prev_grp))
+        if prev_ws:
+            if os.path.isdir(prev_ws):
+                by_dest.setdefault(prev_ws, []).append(cid)
+            else:
+                warnings.append(f"Previous folder no longer exists for '{cid}': {prev_ws}")
+
+    for dest, dest_cids in by_dest.items():
+        try:
+            cnt, _ = transplant_conversations(dest_cids, dest, record_history=False)
+            undone += cnt
+        except Exception as exc:
+            warnings.append(f"Failed restoring {len(dest_cids)} session(s) to {dest}: {exc}")
+
+    with FileLock(config.LOCK_FILE):
+        conn = get_db_connection()
+        try:
+            with conn:
+                conn.execute("BEGIN IMMEDIATE;")
+                for cid, prev_grp in group_restores:
+                    conn.execute("UPDATE sessions SET group_name = ? WHERE conversation_id = ?;", (prev_grp, cid))
+                    conn.execute("UPDATE sessions_fts SET group_name = ? WHERE conversation_id = ?;", (prev_grp, cid))
+                conn.execute("DELETE FROM workspace_moves WHERE batch_id = ?;", (batch_id,))
+        finally:
+            conn.close()
+
+    return {"undone": undone, "batch_id": batch_id, "warnings": warnings}
 
 
 def do_export_chats(targets):
@@ -487,15 +758,9 @@ def do_export_chats(targets):
     exported_count = 0
     for c in targets:
         cid = c["id"]
-        cand_paths = [
-            os.path.join(config.BRAIN_DIR, cid, ".system_generated", "logs", "transcript.jsonl"),
-            os.path.join(config.BRAIN_DIR, cid, ".system_generated", "logs", "transcript_full.jsonl"),
-        ]
-        tpath = None
-        for p in cand_paths:
-            if os.path.exists(p):
-                tpath = p
-                break
+        cli_id = c.get("cli_id") or "antigravity"
+        source_path = c.get("source_path") or ""
+        workspace = c.get("workspace") or ""
 
         clean_slug = re.sub(r"[^\w\-_\. ]", "_", c["title"]).strip().replace(" ", "_")[:35]
         if not clean_slug:
@@ -512,34 +777,88 @@ def do_export_chats(targets):
 
         md_lines = [
             f"# {c['title']}\n",
-            f"- **Session ID**: `{cid}`",
-            f"- **Group**: {c['group']}",
-            f"- **Date**: {c['time_label']} at {c['exact_time']}",
-            f"- **Messages Recorded**: {c['msgs']}\n",
+            f"- **Session ID**: `{cid}`\n",
+            f"- **Tool / CLI**: `{cli_id}`\n",
+            f"- **Workspace**: `{workspace}`\n",
+            f"- **Group**: {c.get('group', 'General')}\n",
+            f"- **Date**: {c.get('time_label', '')} at {c.get('exact_time', '')}\n",
+            f"- **Messages Recorded**: {c.get('msgs', 0)}\n\n",
             "---\n\n",
         ]
 
-        if tpath:
+        rendered_turns = False
+        if source_path and os.path.exists(source_path):
             try:
-                with open(tpath, "r", encoding="utf-8", errors="ignore") as f:
-                    turn = 1
-                    for line in f:
-                        try:
-                            entry = json.loads(line)
-                            t = entry.get("type")
-                            content = entry.get("content", "")
-                            cleaned = sanitize_markdown(content)
+                from .adapters import get_adapter
+                from .redactor import redact_secrets
 
-                            if t == "USER_INPUT" and cleaned:
+                adapter = get_adapter(cli_id)
+                if adapter is not None:
+                    parsed = adapter.parse(source_path)
+                    if parsed and parsed.turns:
+                        turn = 1
+                        for nt in parsed.turns:
+                            cleaned = sanitize_markdown(redact_secrets(nt.text or ""))
+                            if not cleaned:
+                                continue
+                            role_low = (nt.role or "").lower()
+                            if role_low == "user":
                                 md_lines.append(f"### Turn {turn} (User)\n\n{cleaned}\n\n")
                                 turn += 1
-                            elif t == "PLANNER_RESPONSE" and cleaned:
+                            else:
                                 md_lines.append(f"**Assistant**:\n\n{cleaned}\n\n")
-                        except Exception:
-                            pass
-            except Exception as e:
-                md_lines.append(f"*(Error parsing transcript: {e})*\n")
-        else:
+                        rendered_turns = True
+            except Exception:
+                rendered_turns = False
+
+        if not rendered_turns:
+            cand_paths = [
+                os.path.join(config.BRAIN_DIR, cid, ".system_generated", "logs", "transcript.jsonl"),
+                os.path.join(config.BRAIN_DIR, cid, ".system_generated", "logs", "transcript_full.jsonl"),
+            ]
+            tpath = None
+            for p in cand_paths:
+                if os.path.exists(p):
+                    tpath = p
+                    break
+            if tpath:
+                try:
+                    with open(tpath, "r", encoding="utf-8", errors="ignore") as f:
+                        turn = 1
+                        for line in f:
+                            try:
+                                entry = json.loads(line)
+                                t = entry.get("type")
+                                content = entry.get("content", "")
+                                cleaned = sanitize_markdown(content)
+
+                                if t == "USER_INPUT" and cleaned:
+                                    md_lines.append(f"### Turn {turn} (User)\n\n{cleaned}\n\n")
+                                    turn += 1
+                                elif t == "PLANNER_RESPONSE" and cleaned:
+                                    md_lines.append(f"**Assistant**:\n\n{cleaned}\n\n")
+                            except Exception:
+                                pass
+                    rendered_turns = True
+                except Exception as e:
+                    md_lines.append(f"*(Error parsing transcript: {e})*\n")
+
+        if not rendered_turns:
+            try:
+                conn_fts = get_db_connection(read_only=True)
+                try:
+                    fts_row = conn_fts.execute(
+                        "SELECT content FROM sessions_fts WHERE conversation_id = ?;", (cid,)
+                    ).fetchone()
+                    if fts_row and fts_row["content"]:
+                        md_lines.append(f"{sanitize_markdown(str(fts_row['content']))}\n")
+                        rendered_turns = True
+                finally:
+                    conn_fts.close()
+            except Exception:
+                pass
+
+        if not rendered_turns:
             md_lines.append("*(Transcript file not found on disk for this sandbox)*\n")
 
         with open(out_path, "w", encoding="utf-8") as f:
@@ -608,18 +927,26 @@ def resume_chat(cid, cli_id=None, workspace=None):
     eff_cli = cli_id or (record.get("cli_id") if record else None) or "antigravity"
     ws = workspace or (record.get("workspace") if record else None) or resolve_workspace(cid)
     if not ws:
+        from .tui import get_prompt_input
+
         print("\nOriginal folder of this chat is unknown.")
-        ans = input(f"Folder to resume in [{os.getcwd()}]: ").strip()
+        try:
+            ans = get_prompt_input(f"Folder to resume in [{os.getcwd()}] (Esc/q to cancel): ").strip()
+        except (EOFError, KeyboardInterrupt):
+            ans = "esc"
+        if ans.lower() in ("esc", "q", "quit", "cancel"):
+            print("Cancelled.")
+            return False
         ws = os.path.expanduser(ans) if ans else os.getcwd()
         if not os.path.isdir(ws):
             print(f"Not a folder: {ws}")
-            return
+            return False
         save_workspace(cid, ws)
     try:
         os.chdir(ws)
     except OSError as e:
         print(f"Cannot enter {ws}: {e}")
-        return
+        return False
     sys.stdout.write("\033[H\033[2J\033[3J")
     sys.stdout.flush()
     print(f"Resuming in {ws} ...")
@@ -638,5 +965,6 @@ def resume_chat(cid, cli_id=None, workspace=None):
         cmd = adapter.resume_cmd(sess)
         if cmd:
             _exec_cli(cmd)
-            return
+            return True
     _exec_agy(["--conversation", cid])
+    return True

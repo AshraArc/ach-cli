@@ -63,6 +63,61 @@ def _ok():
         return "[OK]"
 
 
+def _copy_to_clipboard(text):
+    """Copy text to the OS clipboard using stdlib subprocess. Returns (ok, detail)."""
+    import shutil
+    import subprocess
+
+    if sys.platform == "darwin":
+        candidates = [["pbcopy"]]
+    elif sys.platform == "win32":
+        candidates = [["clip"]]
+    else:
+        candidates = [
+            ["wl-copy"],
+            ["xclip", "-selection", "clipboard"],
+            ["xsel", "--clipboard", "--input"],
+        ]
+
+    for cmd in candidates:
+        exe = shutil.which(cmd[0])
+        if not exe:
+            continue
+        try:
+            subprocess.run([exe] + cmd[1:], input=text.encode("utf-8"), check=True)
+            return True, cmd[0]
+        except Exception as exc:
+            return False, f"Clipboard command '{cmd[0]}' failed: {exc}"
+    return False, "No clipboard utility found (tried pbcopy, clip, wl-copy, xclip, xsel)."
+
+
+def _format_mcp_config(cli_name, profile="default"):
+    """Return a copy-paste MCP server config snippet for the requested CLI."""
+    name = (cli_name or "claude-code").strip().lower()
+    args = ["mcp", "--profile", profile]
+    if name == "codex":
+        args_toml = ", ".join(f'"{a}"' for a in args)
+        return (
+            "# Add to ~/.codex/config.toml\n"
+            "[mcp_servers.ach]\n"
+            'command = "ach"\n'
+            f"args = [{args_toml}]\n"
+        )
+    if name in ("claude-code", "antigravity", "gemini-cli"):
+        cfg = {
+            "mcpServers": {
+                "ach": {
+                    "command": "ach",
+                    "args": args,
+                }
+            }
+        }
+        return json.dumps(cfg, indent=2)
+    raise ValueError(
+        f"Unsupported CLI '{cli_name}'. Choose from: claude-code, codex, antigravity, gemini-cli"
+    )
+
+
 def _positive_float(value: str) -> float:
     try:
         num = float(value)
@@ -221,29 +276,66 @@ def _handle_mv(raw_args):
         print("Usage:")
         print("  ach mv <id|num> [target_dir]")
         print("  ach mv -g, --group <group_name> [target_dir]")
+        print("  ach mv --revert <id|num>")
+        print("  ach mv --revert -g <group_name>")
+        return
+
+    is_revert = "--revert" in raw_args
+    clean_args = [a for a in raw_args if a != "--revert"]
+    if not clean_args:
+        print("Usage: ach mv --revert <id|num> | ach mv --revert -g <group_name>")
         return
 
     chats = get_all_chats()
-    if raw_args[0] in ("-g", "--group"):
-        if len(raw_args) < 2:
+    if clean_args[0] in ("-g", "--group"):
+        if len(clean_args) < 2:
             print("Error: Missing group name. Example: ach mv -g 'Projects' /path/to/target")
             return
-        gname = raw_args[1]
-        target_dir = raw_args[2] if len(raw_args) > 2 else os.getcwd()
+        gname = clean_args[1]
         group_chats = [c for c in chats if c["group"].lower() == gname.lower()]
         if not group_chats:
             print(f"Error: No chats found in group '{gname}'.")
             return
         cids = [c["id"] for c in group_chats]
+        if is_revert:
+            from .ops import revert_conversations
+
+            rep = revert_conversations(cids)
+            for w in rep["warnings"]:
+                print(f"Warning: {w}", file=sys.stderr)
+            print(f"{_ok()} Reverted {rep['reverted']} chat(s) in group '{gname}' ({rep['unchanged']} unchanged).")
+            return
+        target_dir = clean_args[2] if len(clean_args) > 2 else os.getcwd()
         try:
-            count, final_ws = transplant_conversations(cids, target_dir)
+            from .adapters import get_adapter
+            from .db import set_group_workspace
+
+            tx_cids = []
+            skipped_non_agy = 0
+            for c in group_chats:
+                cli_id = c.get("cli_id") or "antigravity"
+                adapter = get_adapter(cli_id)
+                can_tx = adapter.capabilities.can_transplant if adapter is not None else (cli_id == "antigravity")
+                if can_tx:
+                    tx_cids.append(c["id"])
+                else:
+                    skipped_non_agy += 1
+            final_ws = set_group_workspace(gname, target_dir)
+            count = 0
+            if tx_cids:
+                count, final_ws = transplant_conversations(tx_cids, final_ws)
+            if skipped_non_agy > 0:
+                print(
+                    f"Note: {skipped_non_agy} non-Antigravity session(s) kept their original workspace "
+                    "(native transplant unsupported)."
+                )
             print(f"{_ok()} Successfully moved {count} chat(s) in group '{gname}' to:\n  {final_ws}")
         except Exception as e:
             print(f"Error moving group '{gname}': {e}")
         return
     else:
-        target_id = raw_args[0]
-        target_dir = raw_args[1] if len(raw_args) > 1 else os.getcwd()
+        target_id = clean_args[0]
+        target_dir = clean_args[1] if len(clean_args) > 1 else os.getcwd()
         cid_to_move = None
         chat_title = ""
         if target_id.isdigit():
@@ -265,6 +357,17 @@ def _handle_mv(raw_args):
             else:
                 print(f"Error: No chat found matching identifier '{target_id}'.")
                 return
+        if is_revert:
+            from .ops import revert_conversations
+
+            rep = revert_conversations([cid_to_move])
+            for w in rep["warnings"]:
+                print(f"Warning: {w}", file=sys.stderr)
+            if rep["reverted"]:
+                print(f"{_ok()} Reverted '{chat_title}' to its original workspace.")
+            else:
+                print(f"No workspace change needed for '{chat_title}'.")
+            return
         try:
             _count, final_ws = transplant_conversations([cid_to_move], target_dir)
             print(f"{_ok()} Successfully moved '{chat_title}' to:\n  {final_ws}")
@@ -280,6 +383,8 @@ def build_parser():
         epilog="""COMMANDS:
   mv <id|num> [target_dir]       Move/transplant chat to target directory (default: CWD)
   mv -g, --group <name> [dir]    Move all chats in a group to target directory
+  mv --revert <id|num|-g NAME>   Revert chat or group to original workspace(s)
+  undo                           Undo the most recent move or group migration batch
   -d, --delete, --del, rm <ids>  Delete session(s) non-interactively (e.g. rm 1-3)
   context <id>                   Emit compact cross-CLI context handoff
   sync [--cli NAME] [--remote]   Sync multi-CLI adapters into history.db
@@ -293,6 +398,8 @@ def build_parser():
   stats [--json]                 Show session analytics by CLI, workspace, and recency
   completions <bash|zsh|fish|pwsh>
                                  Emit shell completion script to stdout
+  skill <install|status|uninstall>
+                                 Manage cross-CLI SKILL.md auto-discovery
 
 EXAMPLES:
   ach                       Launch interactive menu
@@ -323,6 +430,8 @@ EXAMPLES:
     parser.add_argument("--set-title", nargs=2, metavar=("ID", "TITLE"), help="Set clean abstracted session title")
     parser.add_argument("--group-window", nargs="+", metavar="ARG", help="Assign sessions within a time window to a group")
     parser.add_argument("--group-ids", nargs="+", metavar="ARG", help="Assign specific session IDs to a group")
+    parser.add_argument("--dir", dest="group_dir", metavar="PATH", default=None, help="Default workspace directory for group assignment")
+    parser.add_argument("--no-migrate", action="store_true", help="Assign group without migrating session workspaces")
     parser.add_argument("--update", action="store_true", help="Check and pull latest updates")
     parser.add_argument("--uninstall", action="store_true", help="Uninstall Ach! and its shortcuts")
     return parser
@@ -366,6 +475,7 @@ def main(argv=None):
             p.add_argument("--include-tools", action="store_true")
             p.add_argument("--no-git", action="store_true")
             p.add_argument("--no-redact", action="store_true")
+            p.add_argument("-c", "--copy", action="store_true", help="Copy handoff block to clipboard")
             p.add_argument("--verbose", action="store_true")
             ns = p.parse_args(raw_argv[1:])
             setup_logging(ns.verbose)
@@ -411,16 +521,21 @@ def main(argv=None):
                 finally:
                     conn.close()
 
-            print(
-                format_context(
-                    target,
-                    max_tokens=ns.max_tokens,
-                    max_chars=ns.max_chars,
-                    include_tools=ns.include_tools,
-                    check_git=not ns.no_git,
-                    redact=not ns.no_redact,
-                )
+            handoff = format_context(
+                target,
+                max_tokens=ns.max_tokens,
+                max_chars=ns.max_chars,
+                include_tools=ns.include_tools,
+                check_git=not ns.no_git,
+                redact=not ns.no_redact,
             )
+            if ns.copy:
+                ok_copy, detail = _copy_to_clipboard(handoff)
+                if ok_copy:
+                    print(f"{_ok()} Copied context handoff to clipboard ({detail}).", file=sys.stderr)
+                else:
+                    print(f"Warning: {detail}", file=sys.stderr)
+            print(handoff)
             return
         if cmd == "sync":
             p = argparse.ArgumentParser(prog="ach sync")
@@ -464,6 +579,22 @@ def main(argv=None):
                         print(f"{_ok()} Pulled {r_res['pulled']} updated session(s) from {len(r_res['devices_pulled'])} device(s).")
             return
         if cmd == "mcp":
+            if len(raw_argv) > 1 and raw_argv[1] == "config":
+                p = argparse.ArgumentParser(prog="ach mcp config")
+                p.add_argument(
+                    "cli",
+                    nargs="?",
+                    default="claude-code",
+                    help="Target CLI (claude-code, codex, antigravity, gemini-cli)",
+                )
+                p.add_argument("-p", "--profile", default="default")
+                ns = p.parse_args(raw_argv[2:])
+                try:
+                    print(_format_mcp_config(ns.cli, profile=ns.profile))
+                except ValueError as exc:
+                    print(f"Error: {exc}", file=sys.stderr)
+                    sys.exit(2)
+                return
             p = argparse.ArgumentParser(prog="ach mcp")
             p.add_argument("-p", "--profile", default="default")
             ns = p.parse_args(raw_argv[1:])
@@ -513,6 +644,62 @@ def main(argv=None):
                 print("Usage: ach watch [start|stop|status]", file=sys.stderr)
                 sys.exit(2)
             return
+        if cmd == "undo":
+            from .ops import undo_last_move
+
+            rep = undo_last_move()
+            for w in rep["warnings"]:
+                print(f"Warning: {w}", file=sys.stderr)
+            if rep["batch_id"]:
+                print(f"{_ok()} Undid batch {rep['batch_id']} ({rep['undone']} session(s) restored).")
+            else:
+                print("Nothing to undo.")
+            return
+        if cmd == "skill":
+            from .skills import get_skill_status, install_skills, uninstall_skills
+
+            sub = raw_argv[1].lower() if len(raw_argv) > 1 else "status"
+            if sub == "install":
+                p = argparse.ArgumentParser(prog="ach skill install")
+                p.add_argument("--cli", dest="cli_targets", action="append", default=None)
+                p.add_argument("--all", dest="include_all", action="store_true")
+                p.add_argument("--project", action="store_true")
+                ns = p.parse_args(raw_argv[2:])
+                try:
+                    res = install_skills(
+                        targets=ns.cli_targets,
+                        include_all=ns.include_all,
+                        project_dir=os.getcwd() if ns.project else None,
+                    )
+                except ValueError as exc:
+                    print(f"Error: {exc}", file=sys.stderr)
+                    sys.exit(2)
+                if res["installed"]:
+                    print(f"{_ok()} Installed ach SKILL.md to {len(res['installed'])} location(s):")
+                    for pth in res["installed"]:
+                        print(f"  - {pth}")
+                else:
+                    print("No supported AI CLI config directories detected (use --all to install everywhere).")
+                return
+            if sub == "status":
+                p = argparse.ArgumentParser(prog="ach skill status")
+                p.add_argument("--json", dest="as_json", action="store_true")
+                ns = p.parse_args(raw_argv[2:])
+                st = get_skill_status()
+                if ns.as_json:
+                    print(json.dumps(st, indent=2))
+                else:
+                    for k, info in st.items():
+                        state = "up-to-date" if info["up_to_date"] else ("outdated" if info["installed"] else "missing")
+                        det = "detected" if info["detected"] else "not detected"
+                        print(f"  {k:<12} {det:<13} {state:<11} {info['path']}")
+                return
+            if sub == "uninstall":
+                removed = uninstall_skills()
+                print(f"{_ok()} Removed {len(removed)} ach SKILL.md file(s).")
+                return
+            print("Usage: ach skill <install|status|uninstall>", file=sys.stderr)
+            sys.exit(2)
         if cmd == "init":
             p = argparse.ArgumentParser(prog="ach init")
             p.add_argument("--force", action="store_true")
@@ -522,6 +709,10 @@ def main(argv=None):
                 print(f"{_ok()} Created {res['path']} (detected CLIs: {', '.join(res['detected_clis']) or 'none'})")
             else:
                 print(f"Config already exists at {res['path']} (use --force to overwrite).")
+            if res.get("skills_installed"):
+                print(f"{_ok()} Registered ach SKILL.md in {len(res['skills_installed'])} location(s):")
+                for sp in res["skills_installed"]:
+                    print(f"  - {sp}")
             return
         if cmd == "doctor":
             p = argparse.ArgumentParser(prog="ach doctor")
@@ -625,13 +816,13 @@ def main(argv=None):
             sys.exit(2)
         sec = val * 86400 if "day" in unit else val * 3600
         q = args.group_window[4] if len(args.group_window) > 4 and args.group_window[3] == "--match" else None
-        smart_group(gname, max_age_seconds=sec, query=q)
+        smart_group(gname, max_age_seconds=sec, query=q, target_dir=args.group_dir, migrate=not args.no_migrate)
         return
 
     if args.group_ids:
         gname = args.group_ids[0]
         ids = args.group_ids[1:]
-        smart_group(gname, ids=ids)
+        smart_group(gname, ids=ids, target_dir=args.group_dir, migrate=not args.no_migrate)
         return
 
     if args.groups_cli:

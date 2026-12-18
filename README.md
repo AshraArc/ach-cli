@@ -1,157 +1,145 @@
-# Ach!
+# <img src="docs/logo.svg" width="34" height="34" align="absmiddle" alt="ach logo"> ach
 
-**Archive Chat History** — Zero-dependency, secret-safe session memory, fuzzy TUI, context handoff, and single-profile MCP server for **Claude Code, Codex, Gemini CLI, Antigravity, and Aider**.
+**Search, resume, and safely hand off AI coding sessions across Claude Code, Codex, Gemini CLI, Antigravity, and Aider.**
 
 [![Release](https://img.shields.io/badge/version-3.1.0-blue.svg)](https://github.com/AshraArc/ach-cli/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Engine](https://img.shields.io/badge/search-SQLite%20FTS5-orange.svg)](#architecture)
+[![Engine](https://img.shields.io/badge/search-SQLite%20FTS5-orange.svg)](#architecture--security)
 [![Deps](https://img.shields.io/badge/required%20deps-0-brightgreen.svg)](#installation)
 
-<!-- TODO: Add VHS/asciinema demo GIF here -->
-
-`Ach!` (`ach`) indexes and searches AI coding sessions across **Claude Code, Codex, Gemini CLI, Antigravity, and Aider** in a single local SQLite WAL + FTS5 database—with pre-index secret redaction, a split-pane fuzzy TUI, git-drift-aware context handoff (`ach context`), multi-account profile isolation, a single-profile local MCP server (`ach mcp`), and zero required external dependencies.
+<!-- ![Ach! Demo](docs/demo.gif) -->
 
 ---
 
-## Highlights
+## Why Ach?
 
-- **Sub-4ms FTS5 Search**: Full-text search across titles, transcripts, and notebooks using SQLite WAL mode (`sessions_fts`).
-- **Split-Pane Fuzzy TUI**: Launch `ach` with no arguments for live fuzzy search + redacted transcript preview (auto-collapses on narrow terminals; set `ACH_TUI=classic` for the classic menu).
-- **Multi-CLI Ingestion**: Built-in adapters for `antigravity`, `claude-code`, `codex`, `gemini-cli`, and `aider` (`ach sync --cli <name|all>`).
-- **Multi-Profile Isolation**: Separate databases per account/workspace via `profiles.toml`, `--profile <id>`, or `--all-profiles`.
-- **Pre-Index Secret Redaction**: 3-stage redactor (PEM blocks, token prefixes, gated Shannon entropy) strips secrets before anything hits FTS5 or MCP output.
-- **Zero-Token In-Chat Fast Path**: `/history`, `/sessions`, `/find`, and `/recall` stream pre-formatted tables with zero LLM generation overhead.
-- **Full Lifecycle & Ops**: `init`, `doctor`, `backup`, `reindex`, `prune`, `stats`, `watch`, `mcp`, `completions`, `mv` (workspace transplant), `rm`, and `-x` (Markdown export).
-- **Optional Encryption & Sync**: Opt-in SQLCipher encryption (`[crypto]`) and HLC tombstone delta export (`ach sync --remote`).
+1. **Find & resume across every agent** — Launch `ach` for a split-pane fuzzy TUI across all your AI CLIs; pressing `Enter` drops you straight into the right CLI and the right repository.
+2. **Switch agents without losing context** — Hit a rate limit or want a second opinion? Run `ach context 1 --copy` to copy a token-budgeted, git-drift-aware, secret-redacted handoff block into any other agent.
+3. **Safe by default for real codebases** — Pre-index secret redaction strips keys/tokens before anything hits SQLite FTS5 or MCP output, with isolated multi-account profiles, a single-profile local MCP server, and zero required external dependencies.
 
 ---
 
 ## Installation
 
-### macOS / Linux / BSD (POSIX `sh`)
+### PyPI (Recommended)
 
+```sh
+uv tool install ach-cli
+# or
+pipx install ach-cli
+```
+
+Then teach all your installed AI CLIs (Claude Code, Codex, Gemini CLI, Antigravity) about `ach` in one command:
+```sh
+ach init   # or: ach skill install
+```
+
+### Zero-Package-Manager Installers
+
+**macOS / Linux / BSD (POSIX `sh`):**
 ```sh
 curl -fsSL https://raw.githubusercontent.com/AshraArc/ach-cli/main/get.sh | sh
 ```
 
-### Windows (PowerShell)
-
+**Windows (PowerShell):**
 ```powershell
 irm https://raw.githubusercontent.com/AshraArc/ach-cli/main/get.ps1 | iex
 ```
 
-### Universal Python (`uv` / `pipx`)
+---
+
+## Quick Start
 
 ```sh
-uv tool install git+https://github.com/AshraArc/ach-cli.git
-# or
-pipx install git+https://github.com/AshraArc/ach-cli.git
-```
-
-Optional extras (core CLI requires **zero** third-party packages):
-
-```sh
-pip install "ach-cli[crypto]"   # sqlcipher3 + keyring
-pip install "ach-cli[watch]"    # watchdog live transcript indexer
-pip install "ach-cli[mcp]"      # local MCP server extras
-```
-
-### Antigravity In-Chat Plugin
-
-```bash
-agy plugin install https://github.com/AshraArc/ach-cli
+ach                           # Auto-syncs on first run & opens split-pane fuzzy TUI
+ach -s "stripe webhook"       # Full-text search across all indexed CLIs
+ach --cli claude-code -l      # List recent Claude Code sessions
+ach context 1 --copy          # Copy redacted, git-drift-aware handoff to clipboard
+ach mcp config claude-code    # Print copy-paste MCP server config snippet
+ach sync --cli all            # Manually re-sync all 5 adapters
+ach doctor --json             # Environment, SQLite WAL/FTS5, and adapter diagnostics
 ```
 
 ---
 
-## Architecture
+## How Ach! Compares
 
-```mermaid
-flowchart TD
-    CLIs["Antigravity · Claude Code · Codex · Gemini CLI · Aider"] --> Adapters["ach/adapters/*"]
-    Adapters --> Redactor["3-Stage Secret Redactor (ach/redactor.py)"]
-    Redactor --> Lock{"Cross-Platform FileLock (ach/locking.py)"}
-    Lock --> DB["Per-Profile SQLite WAL + FTS5 (ach/db.py)"]
-    DB --> TUI["Split-Pane Fuzzy TUI (ach/tui.py)"]
-    DB --> CLI["Headless CLI & Lifecycle (ach/cli.py, ach/lifecycle.py)"]
-    DB --> MCP["Local Single-Profile MCP Server (ach/mcp_server.py)"]
-```
+| Capability | **Ach!** | Native `--resume` | Plain Transcript Searchers |
+| :--- | :---: | :---: | :---: |
+| Unified search across 5 AI CLIs | Yes | Single CLI only | Partial |
+| Adapter-aware resume in right repo | Yes | Single CLI only | No |
+| Token-budgeted, git-drift context handoff (`--copy`) | Yes | No | No |
+| Pre-index secret redaction (3-stage) | Yes | No | No |
+| Single-profile local MCP server (`ach mcp`) | Yes | No | No |
+| Zero required third-party dependencies | Yes | N/A | Rarely |
 
 ---
 
-## CLI Reference
+## Antigravity First-Class Features
 
-| Command / Flag | Description | Example |
-| :--- | :--- | :--- |
-| `ach` | Launch split-pane fuzzy TUI (`ACH_TUI=classic` for classic menu) | `ach` |
-| `ach -l`, `--list` | List 15 most recent sessions | `ach -l` |
-| `ach -a`, `--all` | List complete uncapped history | `ach -a` |
-| `ach --days <N>` / `-H <N>` | Filter sessions by last `N` days or hours | `ach --days 7` |
-| `ach -s <query>` | Full-text FTS5 search across titles and transcripts | `ach -s "sqlite wal"` |
-| `ach -x <id\|all>` | Export session(s) to Markdown (`.agents/exported_chats/`) | `ach -x 1` |
-| `ach mv <id> [dir]` | Transplant session (or `-g <group>`) to another workspace | `ach mv 2 ~/projects/api` |
-| `ach rm <ids>` / `-d` | Delete session(s) by list or range | `ach rm 1-3` |
-| `ach sync [--cli <name>] [--remote]` | Ingest CLI transcripts or export HLC sync delta | `ach sync --cli all` |
-| `ach init [--force]` | Initialize config, DB, and detect installed CLIs | `ach init` |
-| `ach doctor [--json]` | Run health, schema, lock, and permission checks | `ach doctor --json` |
-| `ach backup [--out <path>]` | Create a consistent SQLite backup | `ach backup` |
-| `ach reindex` | Rebuild the FTS5 index from stored sessions | `ach reindex` |
-| `ach prune --older-than <Nd\|Nw>` | Prune old sessions (`--dry-run`, `--yes`) | `ach prune --older-than 90d --dry-run` |
-| `ach stats [--json]` | Show session counts, DB size, and CLI breakdown | `ach stats` |
-| `ach watch [start\|stop\|status]` | Manage background transcript watcher daemon | `ach watch start` |
-| `ach mcp [--profile <id>]` | Run local single-profile JSON-RPC MCP server | `ach mcp --profile work` |
-| `ach completions <shell>` | Print shell completions (`bash`, `zsh`, `fish`, `pwsh`) | `ach completions zsh` |
-| `ach --set-title <id> "<title>"` | Set clean session title | `ach --set-title 1 "Fix FTS5"` |
-| `ach --update` / `--uninstall` | Self-update or remove Ach! | `ach --update` |
-
-### Shell Completions
-
-```bash
-# Bash
-eval "$(ach completions bash)"
-# Zsh
-eval "$(ach completions zsh)"
-# Fish
-ach completions fish | source
-# PowerShell
-ach completions pwsh | Out-String | Invoke-Expression
-```
+- **Workspace Transplant (`ach mv`)**: Move a conversation (or an entire notebook group via `ach mv -g <group> <dir>`) to a new repository directory while preserving history.
+- **Zero-Token In-Chat Fast Path**: `/history`, `/sessions`, `/find`, and `/recall` stream pre-formatted tables inside Antigravity with zero LLM generation overhead.
 
 ---
 
-## Directory Structure
+## Architecture & Security
+
+- **SQLite WAL + FTS5 (`sessions_fts`, Schema v4):** Sub-4ms full-text search across `cli_id`, titles, groups, workspaces, and redacted transcripts with BM25 ranking, `PRAGMA user_version` migrations, pre-migration WAL-safe backups, `groups` default workspaces, `deleted_sessions` tombstones, and `workspace_moves` undo history.
+- **3-Stage Pre-Index Redactor:** Strips PEM private keys, known token prefixes, and high-entropy secret assignments before indexing or MCP/context output.
+- **Profile Isolation:** Separate SQLite databases per account/workspace via `profiles.toml`, `--profile <id>`, or `--all-profiles`.
+- **Integrity-Verified Remote Delta Sync:** `ach sync --remote --remote-dir <path>` pushes hash-chained JSON envelopes per device and verifies chains fail-closed on pull while respecting tombstones.
+- **Optional Extras:** `pip install "ach-cli[crypto]"` (SQLCipher + keyring), `ach-cli[watch]` (`watchdog`), `ach-cli[mcp]`.
+
+### Directory Structure
 
 ```text
 ach-cli/
+├── ach.py                      # Thin UTF-8 executable shim delegating to ach.cli:main
+├── pyproject.toml              # Zero-dependency core package metadata (v3.1.0)
+├── plugin.json                 # Antigravity plugin manifest
+├── get.sh / get.ps1            # One-line POSIX & Windows installers (auto-registers SKILL.md)
 ├── ach/
-│   ├── adapters/           # antigravity, claude_code, codex, gemini_cli, aider
-│   ├── cli.py              # CLI parser & subcommand dispatch
-│   ├── completions.py      # bash / zsh / fish / pwsh completion generator
-│   ├── config.py           # Workspace, path, and config resolution
-│   ├── context.py          # Token-budgeted context exporter
-│   ├── crypto.py           # Optional SQLCipher + OS keyring encryption
-│   ├── db.py               # SQLite WAL + FTS5 engine
-│   ├── lifecycle.py        # init, doctor, backup, reindex, prune, stats, sync
-│   ├── locking.py          # Cross-platform advisory FileLock
-│   ├── mcp_server.py       # Localhost-only JSON-RPC 2.0 MCP server
-│   ├── ops.py              # Purge, transplant, export, resume
-│   ├── profiles.py         # Multi-account profile isolation (profiles.toml)
-│   ├── redactor.py         # 3-stage pre-index secret redactor
-│   ├── sync.py             # Antigravity transcript & summary sync
-│   ├── sync_remote.py      # HLC tombstone delta sync
-│   ├── tui.py              # Split-pane fuzzy TUI + classic menu fallback
-│   └── watcher.py          # Background transcript watcher daemon
-├── docs/                   # GitHub Pages landing page (index.html, SEO)
-├── skills/ach/SKILL.md     # Antigravity in-chat skill definition
-├── tests/                  # 65 unit & regression tests
-├── ach.py                  # Thin script shim
-├── get.sh / get.ps1        # One-line installers
-├── pyproject.toml          # Zero-dep package manifest + optional extras
-└── SPEC.md                 # Canonical v3 architecture specification
+│   ├── __main__.py             # Enables `python -m ach`
+│   ├── cli.py                  # Argparse CLI, subcommands (context, mcp, skill, sync, watch, undo, ...)
+│   ├── tui.py                  # Split-pane curses fuzzy TUI + classic menu fallback
+│   ├── db.py                   # SQLite WAL + FTS5 engine, schema v4 migrations, groups & move log
+│   ├── sync.py                 # Antigravity brain sync + throttled incremental multi-CLI auto-sync
+│   ├── sync_remote.py          # Bidirectional hash-chained delta envelopes + HLC LWW merge
+│   ├── ops.py                  # Terminal table, adapter-aware resume, export, smart_group, mv/revert/undo
+│   ├── context.py              # Token-budgeted, git-drift-aware, nonce-fenced context handoff
+│   ├── redactor.py             # 3-stage pre-index secret redaction pipeline
+│   ├── mcp_server.py           # Local single-profile JSON-RPC 2.0 MCP stdio server
+│   ├── skills.py               # Canonical SKILL.md + cross-CLI auto-registration installer
+│   ├── lifecycle.py            # init, doctor, backup, reindex, prune, stats, sync_adapters
+│   ├── watcher.py              # Multi-CLI background transcript watcher + PIDFile
+│   ├── profiles.py             # Multi-account profile isolation & anti-hijack loader
+│   ├── crypto.py               # Optional SQLCipher + OS keyring integration
+│   ├── locking.py              # Cross-platform advisory FileLock
+│   ├── completions.py          # Shell completions (bash, zsh, fish, pwsh)
+│   ├── config.py               # Paths & environment configuration
+│   └── adapters/               # Multi-CLI transcript adapters (parse, resume_cmd, watch_roots)
+│       ├── base.py             # NormalizedSession / NormalizedTurn / BaseAdapter
+│       ├── antigravity.py
+│       ├── claude_code.py
+│       ├── codex.py
+│       ├── gemini_cli.py
+│       └── aider.py
+├── skills/ach/SKILL.md         # Canonical cross-CLI skill definition
+├── docs/                       # GitHub Pages site (index.html, logo.svg)
+├── scripts/                    # Reproducible demo data seeder & VHS recording scripts
+└── tests/                      # 91 cross-platform unit & regression tests
 ```
+
+---
+
+## Support
+
+- **Troubleshooting:** Run `ach doctor --json` first to inspect your SQLite/FTS5, adapter, and skill status (no transcripts or secrets are included).
+- **Bugs & Ideas:** Open an issue on [GitHub Issues](https://github.com/AshraArc/ach-cli/issues) and include your `ach doctor --json` output.
+- **Sponsor:** If `ach` saves you time, you can support ongoing development via [GitHub Sponsors](https://github.com/sponsors/AshraArc).
 
 ---
 
 ## License
 
-[MIT](LICENSE) © [AshraArc](https://github.com/AshraArc)
+MIT — see [LICENSE](LICENSE).

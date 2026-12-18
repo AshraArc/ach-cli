@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: GitHub Discussions
+    url: https://github.com/AshraArc/ach-cli/discussions
+    about: Ask questions, share tips, or discuss multi-CLI workflows
+  - name: Ach! Website & CLI Reference
+    url: https://ashraarc.github.io/ach-cli/
+    about: Interactive terminal specimen, install commands, and CLI reference

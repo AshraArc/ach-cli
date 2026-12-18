@@ -199,4 +199,13 @@ if (-not $AlreadyInPath) {
     Write-Host "[OK] Added $BinDir to your User PATH (restart your terminal if commands are not immediately found)."
 }
 
+try {
+    $SkillArgs = @()
+    if ($Py.Args) { $SkillArgs += $Py.Args }
+    $SkillArgs += (Join-Path $InstallBase "ach.py")
+    $SkillArgs += "skill"
+    $SkillArgs += "install"
+    & $Py.Exe @SkillArgs | Out-Null
+} catch {}
+
 Write-Host "[OK] Installed ${CmdPrefix}, ${CmdPrefix}-h, ${CmdPrefix}-m to $BinDir"

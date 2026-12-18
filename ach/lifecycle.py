@@ -119,7 +119,15 @@ def run_init(config_path: Optional[str] = None, force: bool = False) -> Dict[str
         if os.name == "posix":
             os.chmod(target, 0o600)
 
-    return {"created": True, "path": target, "detected_clis": detected}
+    from .skills import install_skills
+
+    skill_res = install_skills()
+    return {
+        "created": True,
+        "path": target,
+        "detected_clis": detected,
+        "skills_installed": skill_res.get("installed", []),
+    }
 
 
 def run_doctor(db_path: Optional[str] = None, profiles_path: Optional[str] = None) -> Dict[str, Any]:
@@ -171,6 +179,8 @@ def run_doctor(db_path: Optional[str] = None, profiles_path: Optional[str] = Non
             except Exception as exc:
                 profiles_status = f"error: {exc}"
 
+    from .skills import get_skill_status
+
     return {
         "python_version": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
         "sqlite_version": sqlite3.sqlite_version,
@@ -182,6 +192,7 @@ def run_doctor(db_path: Optional[str] = None, profiles_path: Optional[str] = Non
         "profiles_status": profiles_status,
         "detected_clis": detect_installed_clis(),
         "registered_adapters": [a.cli_id for a in list_adapters()],
+        "skills": get_skill_status(),
         "optional_extras": {
             "sqlcipher3": is_sqlcipher_available(),
             "keyring": is_keyring_available(),
