@@ -1,28 +1,24 @@
 #!/bin/sh
-# Ach! 1-Line Remote Installer (POSIX sh)
+# ach 1-Line Remote Installer (POSIX sh)
 set -e
 
 PRIMARY_REPO="https://github.com/AshraArc/ach-cli.git"
-FALLBACK_REPO="https://github.com/AshraArc/-antigravity-chat-manager.git"
 INSTALL_BASE="$HOME/.local/share/ach"
 BIN_DIR="$HOME/.local/bin"
 
 mkdir -p "$BIN_DIR"
 
 if [ -d "$INSTALL_BASE/.git" ]; then
-    echo "Updating existing Ach!..."
+    echo "Updating existing ach..."
     git -C "$INSTALL_BASE" pull --quiet || {
         echo "Pull failed, attempting remote update..."
         git -C "$INSTALL_BASE" remote set-url origin "$PRIMARY_REPO" 2>/dev/null || true
         git -C "$INSTALL_BASE" pull --quiet 2>/dev/null || true
     }
 else
-    echo "Downloading Ach!..."
+    echo "Downloading ach..."
     rm -rf "$INSTALL_BASE"
-    if ! git clone --depth 1 --quiet "$PRIMARY_REPO" "$INSTALL_BASE" 2>/dev/null; then
-        echo "Primary repo failed, falling back to backup repository URL..."
-        git clone --depth 1 --quiet "$FALLBACK_REPO" "$INSTALL_BASE"
-    fi
+    git clone --depth 1 --quiet "$PRIMARY_REPO" "$INSTALL_BASE"
 fi
 
 # Determine command prefix:
@@ -76,24 +72,12 @@ if [ -d "$INSTALL_BASE" ]; then
     find "$INSTALL_BASE" -type f -name "*.tmp" -delete 2>/dev/null || true
 fi
 
-# 6. Auto-register skills in Antigravity skill directories if they exist
-SKILL_SRC="$INSTALL_BASE/skills/ach"
-if [ -d "$SKILL_SRC" ]; then
-    for target_dir in "$HOME/.gemini/antigravity-cli/skills" "$HOME/.agents/skills"; do
-        if [ -d "$target_dir" ]; then
-            rm -rf "$target_dir/sessionlist"
-            dest="$target_dir/ach"
-            rm -rf "$dest"
-            ln -sf "$SKILL_SRC" "$dest" 2>/dev/null || cp -r "$SKILL_SRC" "$dest"
-            echo "✔ Registered skill in $dest"
-        fi
-    done
-fi
+# 6. Auto-register skills across detected AI CLIs
+python3 "$INSTALL_BASE/ach.py" skill install >/dev/null 2>&1 || true
 
 case ":$PATH:" in
     *":$BIN_DIR:"*) ;;
     *) echo "Warning: $BIN_DIR is not in your PATH. Add 'export PATH=\"$BIN_DIR:\$PATH\"' to your shell profile." ;;
 esac
 
-python3 "$INSTALL_BASE/ach.py" skill install >/dev/null 2>&1 || true
-echo "✔ Installed ${CMD_PREFIX}, ${CMD_PREFIX}-h, ${CMD_PREFIX}-m to $BIN_DIR"
+echo "[OK] Installed ${CMD_PREFIX}, ${CMD_PREFIX}-h, ${CMD_PREFIX}-m to $BIN_DIR"

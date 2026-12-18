@@ -1,4 +1,4 @@
-# Ach! 1-Line Remote Installer for Windows (PowerShell)
+# ach 1-Line Remote Installer for Windows (PowerShell)
 param(
     [string]$Prefix = ""
 )
@@ -52,7 +52,7 @@ if (-not $Py) {
 $PyCmd = if ($Py.Args) { "$($Py.Exe) $($Py.Args)" } else { $Py.Exe }
 
 if (Test-Path (Join-Path $InstallBase ".git")) {
-    Write-Host "Updating existing Ach!..."
+    Write-Host "Updating existing ach..."
     try {
         git -C $InstallBase pull --quiet
     } catch {
@@ -61,7 +61,7 @@ if (Test-Path (Join-Path $InstallBase ".git")) {
         git -C $InstallBase pull --quiet 2>$null
     }
 } else {
-    Write-Host "Downloading Ach!..."
+    Write-Host "Downloading ach..."
     if (Test-Path $InstallBase) {
         Remove-Item -Recurse -Force $InstallBase
     }

@@ -1,8 +1,8 @@
 {
   "name": "ach",
-  "displayName": "Ach! — Archive Chat History",
+  "displayName": "ach — Archive Chat History",
   "version": "3.1.0",
-  "description": "Ach! (Archive Chat History) — Search, resume, and safely hand off AI coding sessions across Claude Code, Codex, Gemini CLI, Antigravity, and Aider",
+  "description": "ach (Archive Chat History) — Search, resume, and safely hand off AI coding sessions across Claude Code, Codex, Gemini CLI, Antigravity, and Aider",
   "author": {
     "name": "AshraArc",
     "url": "https://github.com/AshraArc/ach-cli"

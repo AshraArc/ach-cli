@@ -31,6 +31,31 @@ from .ops import (
 from .sync import get_all_chats
 
 
+def _can_encode(s):
+    enc = getattr(sys.stdout, "encoding", None) or "utf-8"
+    try:
+        s.encode(enc)
+        return True
+    except Exception:
+        return False
+
+
+def _ok():
+    return "✔" if _can_encode("✔") else "[OK]"
+
+
+def _err():
+    return "❌" if _can_encode("❌") else "[ERR]"
+
+
+def _hr(n):
+    return ("─" if _can_encode("─") else "-") * n
+
+
+def _dot():
+    return "·" if _can_encode("·") else "-"
+
+
 def clear_screen():
     sys.stdout.write("\033[H\033[2J\033[3J")
     sys.stdout.flush()
@@ -108,11 +133,11 @@ def select_new_chat_workspace(title="Start New Antigravity Chat", prompt="Select
     recent_dirs = [d for d in all_recent if d != cwd and d != default_root]
 
     clear_screen()
-    print(f"Ach! · {title.lower()}")
-    print("─" * 52)
+    print(f"ach {_dot()} {title.lower()}")
+    print(_hr(52))
     if current_ws:
         print(f"  workspace: {current_ws}")
-        print("─" * 52)
+        print(_hr(52))
     print("  [1] Current Directory (Default)")
     print(f"      {cwd}")
 
@@ -135,7 +160,7 @@ def select_new_chat_workspace(title="Start New Antigravity Chat", prompt="Select
     custom_key = "c"
     print(f"\n  [{custom_key}] Custom path")
     print("  [q] Cancel")
-    print("─" * 52)
+    print(_hr(52))
 
     choice = get_prompt_input(f"{prompt.rstrip()} (Esc/q to cancel): ").strip()
 
@@ -229,7 +254,7 @@ def delete_chats_multi(chats_to_delete):
             report = purge_chats_from_all_storage(del_ids, return_report=True)
         for w in report["warnings"]:
             print(f"Warning: {w}", file=sys.stderr)
-        print(f"\n✔ Deleted {len(report['purged'])} chat(s). Refreshing...")
+        print(f"\n{_ok()} Deleted {len(report['purged'])} chat(s). Refreshing...")
         time.sleep(0.5)
 
 
@@ -284,11 +309,11 @@ def move_or_rename_chat(chat):
                 if norm_g != norm_c and can_tx:
                     try:
                         transplant_conversations([cid], group_ws)
-                        print(f"\n✔ Migrated workspace to: {group_ws}")
+                        print(f"\n{_ok()} Migrated workspace to: {group_ws}")
                     except Exception as exc:
                         print(f"\nWarning: Could not migrate workspace: {exc}")
 
-        print("\n✔ Updated. Refreshing...")
+        print(f"\n{_ok()} Updated. Refreshing...")
         time.sleep(0.5)
 
 
@@ -296,14 +321,14 @@ def configure_alias_interactive():
     clear_screen()
     cfg = load_config()
     current_alias = cfg.get("cli_command", "agy")
-    print("Ach! · cli alias & shortcuts")
-    print("─" * 46)
+    print(f"ach {_dot()} cli alias & shortcuts")
+    print(_hr(46))
     print(f"  Launcher alias:   {current_alias}")
     print(f"  Shortcuts:        {current_alias}-h (list), {current_alias}-m (menu)")
-    print("─" * 46)
+    print(_hr(46))
     print("Enter new alias name (e.g. 'ag', 'antig', 'ai', 'agy')")
     print("Or press Enter / ESC to keep current.")
-    print("─" * 46)
+    print(_hr(46))
     new_alias = get_prompt_input("New Alias > ")
 
     if not new_alias or new_alias == "esc" or new_alias == current_alias:
@@ -326,13 +351,13 @@ def configure_alias_interactive():
     if setup_script and os.path.exists(setup_script):
         try:
             subprocess.run([setup_script, new_alias], check=True, stdout=subprocess.DEVNULL)
-            print(f"\n✔ Successfully switched alias to '{new_alias}'!")
+            print(f"\n{_ok()} Successfully switched alias to '{new_alias}'!")
             print(f"   - Quick list:        {new_alias}-h")
             print(f"   - Interactive menu:  {new_alias}-m")
         except Exception:
-            print(f"\n✔ Updated config to '{new_alias}'.")
+            print(f"\n{_ok()} Updated config to '{new_alias}'.")
     else:
-        print(f"\n✔ Updated config to '{new_alias}'.")
+        print(f"\n{_ok()} Updated config to '{new_alias}'.")
 
     time.sleep(1.2)
 
@@ -343,17 +368,17 @@ def configure_time_window():
     cur_days = cfg.get("default_days", 0)
     cur_str = f"Past {cur_days} days" if cur_days > 0 else "All time (No limit)"
 
-    print("Ach! · default time window filter")
-    print("─" * 46)
+    print(f"ach {_dot()} default time window filter")
+    print(_hr(46))
     print(f"  Current default: {cur_str}")
-    print("─" * 46)
+    print(_hr(46))
     print("  [1] All time (Show all chats)")
     print("  [2] Past 7 days")
     print("  [3] Past 14 days")
     print("  [4] Past 30 days")
     print("  [5] Custom number of days")
     print("  [b] Cancel / ESC")
-    print("─" * 46)
+    print(_hr(46))
     ch = get_prompt_input("Select > ").lower()
 
     if ch in ("b", "back", "esc"):
@@ -376,7 +401,7 @@ def configure_time_window():
     try:
         with open(config.CONFIG_FILE, "w", encoding="utf-8") as f:
             json.dump(cfg, f, indent=2)
-        print("\n✔ Saved default time filter.")
+        print(f"\n{_ok()} Saved default time filter.")
     except Exception as e:
         print(f"Error saving: {e}")
     time.sleep(0.8)
@@ -387,14 +412,14 @@ def show_storage_info():
     records = get_all_chats()
     db_size = os.path.getsize(config.HISTORY_DB) if os.path.exists(config.HISTORY_DB) else 0
 
-    print("Ach! · storage & diagnostics")
-    print("─" * 46)
+    print(f"ach {_dot()} storage & diagnostics")
+    print(_hr(46))
     print(f"  Data Directory:      {config.DATA_DIR}")
     print(f"  SQLite Database:     {config.HISTORY_DB}")
     print(f"  DB Size on Disk:     {db_size} bytes ({db_size/1024:.2f} KB)")
     print(f"  Total Chats Saved:   {len(records)} sessions")
     print(f"  Antigravity Brain:   {config.BRAIN_DIR}")
-    print("─" * 46)
+    print(_hr(46))
     get_prompt_input("Press Enter or ESC to return...")
 
 
@@ -409,10 +434,10 @@ def backup_history_log():
         with FileLock(config.LOCK_FILE):
             bak_db_path = create_db_backup(config.HISTORY_DB)
 
-        print("Ach! · history backup created")
-        print("─" * 46)
+        print(f"ach {_dot()} history backup created")
+        print(_hr(46))
         print(f"  SQLite DB Backup saved to:\n  {bak_db_path}")
-        print("─" * 46)
+        print(_hr(46))
     except Exception as e:
         print(f"Error creating backup: {e}")
 
@@ -421,14 +446,14 @@ def backup_history_log():
 
 def restore_history_log():
     clear_screen()
-    print("Ach! · restore history database (sqlite)")
-    print("─" * 46)
+    print(f"ach {_dot()} restore history database (sqlite)")
+    print(_hr(46))
 
     baks = sorted(glob.glob(os.path.join(config.DATA_DIR, "history_backup_*.db")), reverse=True)
     if not baks:
         print("  No previous backups found in:")
         print(f"  {config.DATA_DIR}")
-        print("─" * 46)
+        print(_hr(46))
         get_prompt_input("Press Enter or ESC to return...")
         return
 
@@ -437,7 +462,7 @@ def restore_history_log():
         bname = os.path.basename(b)
         size = os.path.getsize(b)
         print(f"  [{idx}] {bname} ({size} bytes)")
-    print("─" * 46)
+    print(_hr(46))
     print("Enter number to restore, or ESC/b to cancel")
     choice = get_prompt_input("Select > ")
 
@@ -450,7 +475,7 @@ def restore_history_log():
                     mirror_dir = os.path.expanduser(f"~/.gemini/antigravity-cli/plugin_data/{mirror_name}")
                     if os.path.exists(mirror_dir) and mirror_dir != os.path.dirname(config.HISTORY_DB):
                         shutil.copy2(config.HISTORY_DB, os.path.join(mirror_dir, "history.db"))
-            print("\n✔ Successfully restored history database from:")
+            print(f"\n{_ok()} Successfully restored history database from:")
             print(f"  {os.path.basename(selected_bak)}")
         except Exception as e:
             print(f"\nError restoring backup: {e}")
@@ -465,11 +490,11 @@ def export_chat_to_markdown():
         time.sleep(1)
         return
 
-    print("Ach! · export conversation to md")
-    print("─" * 46)
+    print(f"ach {_dot()} export conversation to md")
+    print(_hr(46))
     for idx, c in enumerate(chats[:15], 1):
         print(f"  [{idx:2d}] {c['time_label']:<10} {c['title'][:36]}")
-    print("─" * 46)
+    print(_hr(46))
     print("Options: <num> export chat | 'all' export all | ESC back")
     choice = get_prompt_input("Select > ").strip().lower()
 
@@ -487,20 +512,20 @@ def export_chat_to_markdown():
         return
 
     exported_count, export_dir = do_export_chats(targets)
-    print(f"\n✔ Successfully exported {exported_count} conversation(s) to:")
+    print(f"\n{_ok()} Successfully exported {exported_count} conversation(s) to:")
     print(f"  {export_dir}")
     get_prompt_input("\nPress Enter or ESC to return...")
 
 
 def uninstall_ach():
     clear_screen()
-    print("Ach! · uninstall")
-    print("─" * 46)
-    print("This will remove Ach! binaries and")
+    print(f"ach {_dot()} uninstall")
+    print(_hr(46))
+    print("This will remove ach binaries and")
     print("shortcuts from ~/.local/bin/ and")
     print("~/.local/share/ach/.")
     print("\nYour conversation history will remain safe.")
-    print("─" * 46)
+    print(_hr(46))
     confirm = get_prompt_input("Are you sure you want to uninstall? (y/N): ").strip().lower()
 
     if confirm != "y":
@@ -538,27 +563,27 @@ def uninstall_ach():
             except Exception:
                 pass
 
-    print("\n✔ Successfully uninstalled Ach!!")
+    print(f"\n{_ok()} Successfully uninstalled ach.")
     if removed_files:
         print(f"  Removed binaries: {', '.join(removed_files)}")
-    print("\nThank you for using Ach!.")
+    print("\nThank you for using ach.")
     sys.exit(0)
 
 
 def settings_view():
     while True:
         clear_screen()
-        print("Ach! · settings")
-        print("─" * 46)
+        print(f"ach {_dot()} settings")
+        print(_hr(46))
         print("  [1] CLI Alias & Shortcuts (Rename)")
         print("  [2] Default Time Window Filter")
         print("  [3] Export Chats to Markdown (.md)")
         print("  [4] Backup History Database (SQLite)")
         print("  [5] Restore History Database from Backup")
         print("  [6] Storage & Diagnostics Info")
-        print("  [7] Uninstall Ach!")
+        print("  [7] Uninstall ach")
         print("  [b] Back / ESC")
-        print("─" * 46)
+        print(_hr(46))
         choice = get_prompt_input("Select > ").lower()
 
         if choice in ("b", "back", "q", "quit", "esc"):
@@ -585,8 +610,8 @@ def all_chats_view():
         chats = get_all_chats()
         for idx, c in enumerate(chats, 1):
             c["index"] = idx
-        print("Ach! · all chats")
-        print("─" * 76)
+        print(f"ach {_dot()} all chats")
+        print(_hr(76))
         render_terminal_table(chats, limit=None)
         print("\nCmds: <num> resume | m <num> move | r <num> revert | u undo | e <num> edit | x <num|all> export | d <n1,n2..> del | n new | Esc/b back")
         cmd = get_prompt_input("Select > ")
@@ -607,7 +632,7 @@ def all_chats_view():
                 rep = revert_conversations([c["id"] for c in clist])
                 for w in rep["warnings"]:
                     print(f"Warning: {w}", file=sys.stderr)
-                print(f"\n✔ Reverted {rep['reverted']} chat(s) in group '{gname}' ({rep['unchanged']} unchanged).")
+                print(f"\n{_ok()} Reverted {rep['reverted']} chat(s) in group '{gname}' ({rep['unchanged']} unchanged).")
                 time.sleep(1.2)
         elif cmd.lower().startswith("m ") or cmd.lower() == "m":
             part = cmd[2:].strip() if len(cmd) > 1 else ""
@@ -624,9 +649,9 @@ def all_chats_view():
                 if chosen_ws:
                     try:
                         _count, final_ws = transplant_conversations([target["id"]], chosen_ws)
-                        print(f"\n✔ Successfully moved chat #{part} to:\n  {final_ws}")
+                        print(f"\n{_ok()} Successfully moved chat #{part} to:\n  {final_ws}")
                     except Exception as e:
-                        print(f"\n❌ Error moving chat: {e}")
+                        print(f"\n{_err()} Error moving chat: {e}")
                     time.sleep(1.0)
         elif cmd.lower() in ("u", "undo"):
             from .ops import undo_last_move
@@ -635,7 +660,7 @@ def all_chats_view():
             for w in rep["warnings"]:
                 print(f"Warning: {w}", file=sys.stderr)
             if rep["batch_id"]:
-                print(f"\n✔ Undid batch {rep['batch_id']} ({rep['undone']} session(s) restored).")
+                print(f"\n{_ok()} Undid batch {rep['batch_id']} ({rep['undone']} session(s) restored).")
             else:
                 print("\nNothing to undo.")
             time.sleep(1.0)
@@ -651,7 +676,7 @@ def all_chats_view():
                 for w in rep["warnings"]:
                     print(f"Warning: {w}", file=sys.stderr)
                 if rep["reverted"]:
-                    print(f"\n✔ Reverted chat #{part} to its original workspace.")
+                    print(f"\n{_ok()} Reverted chat #{part} to its original workspace.")
                 else:
                     print(f"\nNo workspace change needed for chat #{part}.")
                 time.sleep(1.0)
@@ -667,12 +692,12 @@ def all_chats_view():
                 continue
             if part == "all":
                 count, edir = do_export_chats(chats)
-                print(f"\n✔ Successfully exported {count} conversation(s) to:\n  {edir}")
+                print(f"\n{_ok()} Successfully exported {count} conversation(s) to:\n  {edir}")
                 get_prompt_input("Press Enter to continue...")
             elif part.isdigit() and 1 <= int(part) <= len(chats):
                 target = chats[int(part) - 1]
                 _count, edir = do_export_chats([target])
-                print(f"\n✔ Successfully exported '{target['title']}' to:\n  {edir}")
+                print(f"\n{_ok()} Successfully exported '{target['title']}' to:\n  {edir}")
                 get_prompt_input("Press Enter to continue...")
             else:
                 print("Invalid export option. Usage: x <num> or x all")
@@ -735,8 +760,8 @@ def list_groups_cli(interactive=False):
             clear_screen()
             for c_idx, c in enumerate(clist, 1):
                 c["index"] = c_idx
-            print(f"Ach! · group: {gname} ({len(clist)} chats)")
-            print("─" * 76)
+            print(f"ach {_dot()} group: {gname} ({len(clist)} chats)")
+            print(_hr(76))
             render_terminal_table(clist, limit=None)
             print("\nCmds: <num> resume | Enter/Esc/b back to groups")
             sub = get_prompt_input("Select > ").strip()
@@ -755,7 +780,7 @@ def list_groups_cli(interactive=False):
                 rep = revert_conversations([c["id"] for c in clist])
                 for w in rep["warnings"]:
                     print(f"Warning: {w}", file=sys.stderr)
-                print(f"\n✔ Reverted {rep['reverted']} chat(s) in group '{gname}' ({rep['unchanged']} unchanged).")
+                print(f"\n{_ok()} Reverted {rep['reverted']} chat(s) in group '{gname}' ({rep['unchanged']} unchanged).")
                 time.sleep(1.2)
         elif cmd.lower().startswith("m ") or cmd.lower() == "m":
             part = cmd[2:].strip() if len(cmd) > 1 else ""
@@ -790,9 +815,9 @@ def list_groups_cli(interactive=False):
                                 f"\nNote: {skipped_non_agy} non-Antigravity session(s) kept their original workspace "
                                 "(native transplant unsupported)."
                             )
-                        print(f"\n✔ Successfully moved {count} chat(s) in group '{gname}' to:\n  {final_ws}")
+                        print(f"\n{_ok()} Successfully moved {count} chat(s) in group '{gname}' to:\n  {final_ws}")
                     except Exception as e:
-                        print(f"\n❌ Error moving group: {e}")
+                        print(f"\n{_err()} Error moving group: {e}")
                     time.sleep(1.2)
 
 
@@ -812,14 +837,14 @@ def _cli_badge(cli_id):
 def run_tui():
     while True:
         clear_screen()
-        print(f"Ach! v{__version__}")
-        print("─" * 46)
+        print(f"ach v{__version__}")
+        print(_hr(46))
         print("  [1] All Chats        (resume, move, edit, export, batch del)")
         print("  [2] Search & Resume  (FTS5 full-text search)")
         print("  [3] Groups & Notebooks (browse or move entire groups)")
         print("  [4] Settings         (alias, time window, backup, restore)")
         print("  [q] Quit")
-        print("─" * 58)
+        print(_hr(58))
         print("Cmds: 1-4 open | s settings | q/Esc quit")
         choice = get_prompt_input("Select > ").lower()
 
@@ -1056,7 +1081,7 @@ def run_fuzzy_tui(sessions=None, fallback_fn=None):
                 selected, len(filtered), layout["list_rows"], scroll_offset
             )
 
-            _safe_addnstr(stdscr, 0, 0, f"Ach! Fuzzy Search > {query}", width - 1, curses.A_BOLD)
+            _safe_addnstr(stdscr, 0, 0, f"ach Fuzzy Search > {query}", width - 1, curses.A_BOLD)
             col_hdr = f"  {'#':<3} {'Tool':<8} {'Time':<12} {'Steps':<5} {'Group':<10} {'Workspace':<13} Title"
             _safe_addnstr(stdscr, 1, 0, col_hdr, layout["left_width"] - 1, curses.A_DIM)
             _safe_addnstr(stdscr, 2, 0, "-" * max(1, width - 1), width - 1)

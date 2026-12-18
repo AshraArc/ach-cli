@@ -1,4 +1,4 @@
-"""Composable argparse CLI entry point for Ach!."""
+"""Composable argparse CLI entry point for ach."""
 
 import argparse
 import json
@@ -39,7 +39,7 @@ from .sync_remote import export_delta
 from .tui import list_groups_cli, run_fuzzy_tui, run_tui, uninstall_ach
 from .watcher import PIDFile, TranscriptWatcher
 
-VERSION = "3.1.0"
+from . import __version__ as VERSION
 
 
 def configure_stdio():
@@ -61,6 +61,16 @@ def _ok():
         return "✔"
     except Exception:
         return "[OK]"
+
+
+def _err():
+    """Return a cross symbol if stdout can encode it, otherwise an ASCII-safe fallback."""
+    enc = getattr(sys.stdout, "encoding", None) or "utf-8"
+    try:
+        "❌".encode(enc)
+        return "❌"
+    except Exception:
+        return "[ERR]"
 
 
 def _copy_to_clipboard(text):
@@ -172,9 +182,9 @@ def _handle_update():
         try:
             res = subprocess.run(["git", "-C", install_base, "pull", "--ff-only"], capture_output=True, text=True)
             if res.returncode != 0:
-                print(f"❌ Update failed:\n{res.stderr.strip() or res.stdout.strip()}")
+                print(f"{_err()} Update failed:\n{res.stderr.strip() or res.stdout.strip()}")
                 return
-            print(res.stdout.strip() if res.stdout.strip() else f"{_ok()} Ach! is already up to date.")
+            print(res.stdout.strip() if res.stdout.strip() else f"{_ok()} ach is already up to date.")
 
             for root, dirs, files in os.walk(install_base, onerror=lambda _: None):
                 for f in files:
@@ -378,7 +388,7 @@ def _handle_mv(raw_args):
 def build_parser():
     parser = argparse.ArgumentParser(
         prog="ach",
-        description="Ach! — Archive Chat History (SQLite WAL + FTS5 session manager)",
+        description="ach — Archive Chat History (SQLite WAL + FTS5 session manager)",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""COMMANDS:
   mv <id|num> [target_dir]       Move/transplant chat to target directory (default: CWD)
@@ -433,7 +443,7 @@ EXAMPLES:
     parser.add_argument("--dir", dest="group_dir", metavar="PATH", default=None, help="Default workspace directory for group assignment")
     parser.add_argument("--no-migrate", action="store_true", help="Assign group without migrating session workspaces")
     parser.add_argument("--update", action="store_true", help="Check and pull latest updates")
-    parser.add_argument("--uninstall", action="store_true", help="Uninstall Ach! and its shortcuts")
+    parser.add_argument("--uninstall", action="store_true", help="Uninstall ach and its shortcuts")
     return parser
 
 
@@ -788,7 +798,7 @@ def main(argv=None):
     setup_logging(args.verbose)
 
     if args.version:
-        print(f"Ach! v{VERSION} — Archive Chat History")
+        print(f"ach v{VERSION} — Archive Chat History")
         return
 
     if args.update:

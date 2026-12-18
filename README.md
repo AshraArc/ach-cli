@@ -11,7 +11,7 @@
 
 ---
 
-## Why Ach?
+## Why ach?
 
 1. **Find & resume across every agent** — Launch `ach` for a split-pane fuzzy TUI across all your AI CLIs; pressing `Enter` drops you straight into the right CLI and the right repository.
 2. **Switch agents without losing context** — Hit a rate limit or want a second opinion? Run `ach context 1 --copy` to copy a token-budgeted, git-drift-aware, secret-redacted handoff block into any other agent.
@@ -62,9 +62,9 @@ ach doctor --json             # Environment, SQLite WAL/FTS5, and adapter diagno
 
 ---
 
-## How Ach! Compares
+## How ach Compares
 
-| Capability | **Ach!** | Native `--resume` | Plain Transcript Searchers |
+| Capability | **ach** | Native `--resume` | Plain Transcript Searchers |
 | :--- | :---: | :---: | :---: |
 | Unified search across 5 AI CLIs | Yes | Single CLI only | Partial |
 | Adapter-aware resume in right repo | Yes | Single CLI only | No |

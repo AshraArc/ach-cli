@@ -12,7 +12,7 @@ description: >-
   from an earlier session.
 ---
 
-# Ach! — Cross-CLI Session History & Context Handoff
+# ach — Cross-CLI Session History & Context Handoff
 
 ## Tool Resolution
 Run `ach` directly from `PATH` (if unavailable, fall back to `python3 -m ach`).

@@ -8,6 +8,7 @@ import sys
 from typing import Any, Dict, List, Optional, TextIO
 from urllib.parse import urlparse, urlsplit
 
+from . import __version__
 from . import context as ach_context
 from . import crypto as ach_crypto
 from . import db as ach_db
@@ -226,7 +227,7 @@ class MCPServer:
                 "id": req_id,
                 "result": {
                     "protocolVersion": "2024-11-05",
-                    "serverInfo": {"name": "ach-mcp", "version": "3.0.0", "profile": self.profile_id},
+                    "serverInfo": {"name": "ach-mcp", "version": __version__, "profile": self.profile_id},
                     "capabilities": {"tools": {}},
                 },
             }

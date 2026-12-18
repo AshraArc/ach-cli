@@ -707,6 +707,19 @@ class TestV310Stabilization(unittest.TestCase):
         self.assertEqual(by_id["mix-cc"]["workspace"], ws_cc)
         self.assertEqual(db.get_group_workspace("MixGrp", db_path=self.db_path), os.path.abspath(ws_new))
 
+    def test_mcp_server_version_and_skill_md_sync(self):
+        import ach
+        from ach import skills
+        from ach.mcp_server import MCPServer
+
+        srv = MCPServer(db_path=self.db_path, profile_id="default")
+        resp = srv.handle_request({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+        self.assertEqual(resp["result"]["serverInfo"]["version"], ach.__version__)
+
+        repo_skill = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "skills", "ach", "SKILL.md"))
+        with open(repo_skill, "r", encoding="utf-8") as f:
+            self.assertEqual(skills.SKILL_MD_CONTENT.strip(), f.read().strip())
+
 
 if __name__ == "__main__":
     unittest.main()
