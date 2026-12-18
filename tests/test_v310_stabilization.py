@@ -721,23 +721,51 @@ class TestV310Stabilization(unittest.TestCase):
             self.assertEqual(skills.SKILL_MD_CONTENT.strip(), f.read().strip())
 
     def test_sync_adapters_all_and_seeded_demo_parsing(self):
-        import importlib.util
         from ach import lifecycle
 
         demo_root = os.path.join(self.tmpdir.name, "demo_seed")
-        seed_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "scripts", "seed_demo_data.py"))
-        spec = importlib.util.spec_from_file_location("seed_demo_data", seed_path)
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        mod.seed_demo(demo_root)
+        repo_dir = os.path.join(demo_root, "repos", "payments-api")
+        agy_dir = os.path.join(demo_root, "env", "agy")
+        cc_dir = os.path.join(demo_root, "env", "claude")
+        codex_dir = os.path.join(demo_root, "env", "codex")
+        gem_dir = os.path.join(demo_root, "env", "gemini")
+
+        def _w(path, txt):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(txt)
+
+        _w(
+            os.path.join(cc_dir, "projects", "payments-api", "cc-1.jsonl"),
+            json.dumps({"type": "user", "cwd": repo_dir, "message": {"role": "user", "content": "Fix Stripe timeout"}}) + "\n"
+            + json.dumps({"type": "assistant", "cwd": repo_dir, "message": {"role": "assistant", "content": "Done."}}) + "\n",
+        )
+        _w(
+            os.path.join(codex_dir, "sessions", "2026", "12", "14", "rollout-1.jsonl"),
+            json.dumps({"cwd": repo_dir, "payload": {"role": "user", "content": "Refactor pool"}}) + "\n"
+            + json.dumps({"cwd": repo_dir, "payload": {"role": "assistant", "content": "Done."}}) + "\n",
+        )
+        _w(
+            os.path.join(gem_dir, "tmp", "payments-api", "chats", "session-1.json"),
+            json.dumps({"sessionId": "gem-1", "messages": [{"type": "user", "content": "Add OTel"}, {"type": "gemini", "content": "Done."}]}),
+        )
+        _w(
+            os.path.join(agy_dir, "agy-1", ".system_generated", "logs", "transcript.jsonl"),
+            json.dumps({"type": "USER_INPUT", "content": "Migrate FTS5"}) + "\n"
+            + json.dumps({"type": "PLANNER_RESPONSE", "content": "Done."}) + "\n",
+        )
+        _w(
+            os.path.join(repo_dir, ".aider.chat.history.md"),
+            "# aider chat started at 2026-12-14 18:00:00\n\n#### Tighten CSP\n\nDone.\n",
+        )
 
         env_vars = {
-            "AGY_BRAIN_DIR": os.path.join(demo_root, "env", "agy"),
-            "CLAUDE_CONFIG_DIR": os.path.join(demo_root, "env", "claude"),
-            "CODEX_HOME": os.path.join(demo_root, "env", "codex"),
-            "GEMINI_CLI_HOME": os.path.join(demo_root, "env", "gemini"),
+            "AGY_BRAIN_DIR": agy_dir,
+            "CLAUDE_CONFIG_DIR": cc_dir,
+            "CODEX_HOME": codex_dir,
+            "GEMINI_CLI_HOME": gem_dir,
         }
-        profile = {"id": "default", "root_paths": [os.path.join(demo_root, "repos", "payments-api")]}
+        profile = {"id": "default", "root_paths": [repo_dir]}
 
         with patch.dict(os.environ, env_vars):
             res = lifecycle.sync_adapters(cli_filter="all", db_path=self.db_path, profile=profile)

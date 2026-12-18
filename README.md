@@ -125,9 +125,8 @@ ach-cli/
 │       ├── gemini_cli.py
 │       └── aider.py
 ├── skills/ach/SKILL.md         # Canonical cross-CLI skill definition
-├── docs/                       # GitHub Pages site (index.html, logo.svg)
-├── scripts/                    # Reproducible demo data seeder & VHS recording scripts
-└── tests/                      # 91 cross-platform unit & regression tests
+├── docs/                       # GitHub Pages site (index.html, logo.svg, demo.gif)
+└── tests/                      # 98 cross-platform unit & regression tests
 ```
 
 ---
