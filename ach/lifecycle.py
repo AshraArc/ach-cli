@@ -32,8 +32,9 @@ def sync_adapters(
     init_db(db_path=target_db)
     profile_id = (profile or {}).get("id", "default")
 
-    if cli_filter:
-        adapter = get_adapter(cli_filter)
+    norm_filter = cli_filter.strip() if isinstance(cli_filter, str) else ""
+    if norm_filter and norm_filter.lower() != "all":
+        adapter = get_adapter(norm_filter)
         if adapter is None:
             valid = ", ".join(a.cli_id for a in list_adapters())
             raise ValueError(f"Unknown CLI adapter {cli_filter!r}. Valid adapters: {valid}")

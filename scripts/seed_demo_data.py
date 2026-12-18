@@ -17,10 +17,18 @@ def _write(path, content):
         f.write(content)
 
 
+def _remove_readonly(func, path, _exc_info):
+    try:
+        os.chmod(path, 0o700)
+        func(path)
+    except OSError:
+        pass
+
+
 def seed_demo(target_dir):
     root = os.path.abspath(os.path.expanduser(target_dir))
     if os.path.exists(root):
-        shutil.rmtree(root)
+        shutil.rmtree(root, onerror=_remove_readonly)
     os.makedirs(root, exist_ok=True)
 
     data_dir = os.path.join(root, "data")
@@ -30,9 +38,11 @@ def seed_demo(target_dir):
     codex_dir = os.path.join(env_dir, "codex")
     gemini_dir = os.path.join(env_dir, "gemini")
     repo_dir = os.path.join(root, "repos", "payments-api")
+    search_repo = os.path.join(root, "repos", "search-engine")
 
     os.makedirs(data_dir, exist_ok=True)
     os.makedirs(repo_dir, exist_ok=True)
+    os.makedirs(search_repo, exist_ok=True)
 
     # 1. Initialize a real tiny git repo with 1 committed file + 1 modified uncommitted file
     _write(
@@ -82,9 +92,8 @@ def seed_demo(target_dir):
     # 3. Codex session
     codex_file = os.path.join(codex_dir, "sessions", "2026", "12", "14", "rollout-pg-pool-002.jsonl")
     codex_lines = [
-        json.dumps({"type": "session_meta", "payload": {"cwd": repo_dir}}),
-        json.dumps({"type": "event_msg", "payload": {"type": "user_message", "message": "Refactor Postgres connection pool retry"}}),
-        json.dumps({"type": "event_msg", "payload": {"type": "agent_message", "message": "Added exponential backoff with jitter for transient pool exhaustion."}}),
+        json.dumps({"cwd": repo_dir, "payload": {"role": "user", "content": "Refactor Postgres connection pool retry"}}),
+        json.dumps({"cwd": repo_dir, "payload": {"role": "assistant", "content": "Added exponential backoff with jitter for transient pool exhaustion."}}),
     ]
     _write(codex_file, "\n".join(codex_lines) + "\n")
     os.utime(codex_file, (now - 1800, now - 1800))
@@ -104,11 +113,12 @@ def seed_demo(target_dir):
     # 5. Antigravity session
     agy_file = os.path.join(agy_brain, "agy-fts5-004", ".system_generated", "logs", "transcript.jsonl")
     agy_lines = [
-        json.dumps({"role": "user", "content": "Migrate session index to SQLite FTS5 WAL"}),
-        json.dumps({"role": "assistant", "content": "Enabled WAL journal mode and unicode61 FTS5 tokenizer."}),
+        json.dumps({"type": "USER_INPUT", "content": "Migrate session index to SQLite FTS5 WAL"}),
+        json.dumps({"type": "PLANNER_RESPONSE", "content": "Enabled WAL journal mode and unicode61 FTS5 tokenizer."}),
     ]
     _write(agy_file, "\n".join(agy_lines) + "\n")
     os.utime(agy_file, (now - 7200, now - 7200))
+    _write(os.path.join(data_dir, "workspaces.json"), json.dumps({"agy-fts5-004": search_repo}, indent=2))
 
     # 6. Aider session
     aider_file = os.path.join(repo_dir, ".aider.chat.history.md")

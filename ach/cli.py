@@ -173,10 +173,15 @@ def _apply_filters(chats, args):
 
 
 def _handle_update():
-    install_base = os.path.expanduser("~/.local/share/ach")
-    if not os.path.exists(os.path.join(install_base, ".git")):
-        install_base = os.path.expanduser("~/.local/share/sessionlist")
-    bin_dir = os.path.expanduser("~/.local/bin")
+    if sys.platform == "win32":
+        local_app = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~/AppData/Local")
+        install_base = os.path.join(local_app, "ach")
+        bin_dir = os.path.join(install_base, "bin")
+    else:
+        install_base = os.path.expanduser("~/.local/share/ach")
+        if not os.path.exists(os.path.join(install_base, ".git")):
+            install_base = os.path.expanduser("~/.local/share/sessionlist")
+        bin_dir = os.path.expanduser("~/.local/bin")
     if os.path.exists(os.path.join(install_base, ".git")):
         print("Checking for updates...")
         try:
@@ -200,26 +205,35 @@ def _handle_update():
             cfg_alias = get_ach_alias()
             if cfg_alias and os.path.isdir(bin_dir):
                 script_target = os.path.join(install_base, "ach.py")
-                h_path = os.path.join(bin_dir, f"{cfg_alias}-h")
-                m_path = os.path.join(bin_dir, f"{cfg_alias}-m")
-                base_path = os.path.join(bin_dir, cfg_alias)
                 try:
-                    with open(h_path, "w", encoding="utf-8") as f:
-                        f.write(
-                            f'#!/bin/sh\nif [ "$#" -eq 0 ]; then\n'
-                            f'    exec python3 "{script_target}" --list\nelse\n'
-                            f'    exec python3 "{script_target}" "$@"\nfi\n'
-                        )
-                    with open(m_path, "w", encoding="utf-8") as f:
-                        f.write(f'#!/bin/sh\nexec python3 "{script_target}" "$@"\n')
-                    os.chmod(h_path, 0o755)
-                    os.chmod(m_path, 0o755)
-                    if os.path.islink(base_path) or not os.path.exists(base_path):
-                        try:
-                            os.remove(base_path)
-                        except OSError:
-                            pass
-                        os.symlink(m_path, base_path)
+                    if sys.platform == "win32":
+                        py_exe = sys.executable or "python"
+                        with open(os.path.join(bin_dir, f"{cfg_alias}.cmd"), "w", encoding="ascii") as f:
+                            f.write(f'@echo off\r\n"{py_exe}" "{script_target}" %*\r\n')
+                        with open(os.path.join(bin_dir, f"{cfg_alias}-h.cmd"), "w", encoding="ascii") as f:
+                            f.write(f'@echo off\r\n"{py_exe}" "{script_target}" --list %*\r\n')
+                        with open(os.path.join(bin_dir, f"{cfg_alias}-m.cmd"), "w", encoding="ascii") as f:
+                            f.write(f'@echo off\r\n"{py_exe}" "{script_target}" --menu %*\r\n')
+                    else:
+                        h_path = os.path.join(bin_dir, f"{cfg_alias}-h")
+                        m_path = os.path.join(bin_dir, f"{cfg_alias}-m")
+                        base_path = os.path.join(bin_dir, cfg_alias)
+                        with open(h_path, "w", encoding="utf-8") as f:
+                            f.write(
+                                f'#!/bin/sh\nif [ "$#" -eq 0 ]; then\n'
+                                f'    exec python3 "{script_target}" --list\nelse\n'
+                                f'    exec python3 "{script_target}" "$@"\nfi\n'
+                            )
+                        with open(m_path, "w", encoding="utf-8") as f:
+                            f.write(f'#!/bin/sh\nexec python3 "{script_target}" "$@"\n')
+                        os.chmod(h_path, 0o755)
+                        os.chmod(m_path, 0o755)
+                        if os.path.islink(base_path) or not os.path.exists(base_path):
+                            try:
+                                os.remove(base_path)
+                            except OSError:
+                                pass
+                            os.symlink(m_path, base_path)
                 except Exception:
                     pass
 
@@ -423,6 +437,7 @@ EXAMPLES:
     )
     parser.add_argument("-v", "--version", action="store_true", help="Show version information")
     parser.add_argument("-l", "--list", action="store_true", help="Show 15 most recent chats")
+    parser.add_argument("--menu", action="store_true", help="Launch classic interactive menu")
     parser.add_argument("-a", "--all", "--list-all", dest="list_all", action="store_true", help="Show complete uncapped history")
     parser.add_argument("-s", "--search", "--search-cli", dest="search", metavar="QUERY", help="Full-text search (FTS5) across titles, history, and notebooks")
     parser.add_argument("--days", type=_positive_float, metavar="N", help="Filter chats from the last N days")
@@ -787,7 +802,7 @@ def main(argv=None):
 
     if not raw_argv:
         setup_logging(False)
-        if os.environ.get("ACH_TUI", "").strip().lower() == "classic":
+        if args.menu or os.environ.get("ACH_TUI", "").strip().lower() == "classic":
             run_tui()
         else:
             run_fuzzy_tui()

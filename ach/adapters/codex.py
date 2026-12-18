@@ -50,11 +50,19 @@ class CodexAdapter(BaseAdapter):
                         continue
                     if entry.get("id") and seq == 0:
                         native_id = str(entry["id"])
-                    if not workspace and entry.get("cwd"):
-                        workspace = str(entry["cwd"])
                     payload = entry.get("payload") if isinstance(entry.get("payload"), dict) else entry
+                    if not workspace and (entry.get("cwd") or payload.get("cwd")):
+                        workspace = str(entry.get("cwd") or payload.get("cwd"))
                     role = payload.get("role") or entry.get("role")
                     content = payload.get("content", "")
+                    if not role and entry.get("type") == "event_msg":
+                        ev_type = payload.get("type")
+                        if ev_type == "user_message":
+                            role = "user"
+                            content = payload.get("message", "")
+                        elif ev_type == "agent_message":
+                            role = "assistant"
+                            content = payload.get("message", "")
                     if isinstance(content, list):
                         text = " ".join(
                             str(b.get("text", "")) for b in content if isinstance(b, dict)

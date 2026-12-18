@@ -77,11 +77,16 @@ def get_prompt_input(prompt_text):
         except (EOFError, KeyboardInterrupt):
             return "esc"
 
+    try:
+        fd = sys.stdin.fileno()
+        old_settings = termios.tcgetattr(fd)
+    except Exception:
+        try:
+            return input(prompt_text).strip()
+        except (EOFError, KeyboardInterrupt):
+            return "esc"
     sys.stdout.write(prompt_text)
     sys.stdout.flush()
-
-    fd = sys.stdin.fileno()
-    old_settings = termios.tcgetattr(fd)
     chars = []
 
     try:
@@ -538,6 +543,14 @@ def uninstall_ach():
         os.path.expanduser("~/.local/share/ach"),
         os.path.expanduser("~/.local/share/sessionlist"),
     ]
+    if sys.platform == "win32":
+        local_app = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~/AppData/Local")
+        win_base = os.path.join(local_app, "ach")
+        win_bin = os.path.join(win_base, "bin")
+        if win_base not in install_bases:
+            install_bases.append(win_base)
+    else:
+        win_bin = ""
 
     removed_files = []
     cfg = load_config()
@@ -546,15 +559,19 @@ def uninstall_ach():
     if current_alias and current_alias.lower() not in ("agy", "antigravity"):
         prefixes.add(current_alias)
 
-    for p in prefixes:
-        for suffix in ["", "-h", "-m"]:
-            fpath = os.path.join(bin_dir, f"{p}{suffix}")
-            if os.path.exists(fpath):
-                try:
-                    os.remove(fpath)
-                    removed_files.append(os.path.basename(fpath))
-                except Exception:
-                    pass
+    bin_dirs = [bin_dir] + ([win_bin] if win_bin else [])
+    exts = ["", ".cmd"] if sys.platform == "win32" else [""]
+    for bdir in bin_dirs:
+        for p in prefixes:
+            for suffix in ["", "-h", "-m"]:
+                for ext in exts:
+                    fpath = os.path.join(bdir, f"{p}{suffix}{ext}")
+                    if os.path.exists(fpath):
+                        try:
+                            os.remove(fpath)
+                            removed_files.append(os.path.basename(fpath))
+                        except Exception:
+                            pass
 
     for install_base in install_bases:
         if os.path.exists(install_base):
@@ -1000,7 +1017,14 @@ def should_use_fuzzy_tui(term=None, is_tty=None, has_curses=None):
         return False
     if has_curses is None:
         try:
-            import curses  # noqa: F401
+            os.environ.setdefault("ESCDELAY", "25")
+    import curses
+
+    if hasattr(curses, "set_escdelay"):
+        try:
+            curses.set_escdelay(25)
+        except Exception:
+            pass  # noqa: F401
             has_curses = True
         except ImportError:
             has_curses = False
@@ -1060,12 +1084,22 @@ def run_fuzzy_tui(sessions=None, fallback_fn=None):
             return fallback_fn()
         return run_tui()
 
+    os.environ.setdefault("ESCDELAY", "25")
     import curses
+
+    if hasattr(curses, "set_escdelay"):
+        try:
+            curses.set_escdelay(25)
+        except Exception:
+            pass
 
     all_sessions = list(sessions) if sessions is not None else get_all_chats()
 
     def _loop(stdscr, initial_status=""):
-        curses.curs_set(1)
+        try:
+            curses.curs_set(1)
+        except curses.error:
+            pass
         query = ""
         selected = 0
         scroll_offset = 0
@@ -1147,12 +1181,16 @@ def run_fuzzy_tui(sessions=None, fallback_fn=None):
             stdscr.refresh()
 
             try:
-                ch = stdscr.get_wch()
+                ch = stdscr.get_wch() if hasattr(stdscr, "get_wch") else stdscr.getch()
             except (KeyboardInterrupt, curses.error):
                 return None
 
+            if ch == getattr(curses, "KEY_RESIZE", -999):
+                continue
+
             if confirm_delete_id:
-                if isinstance(ch, str) and ch.lower() == "y":
+                is_yes = (isinstance(ch, str) and ch.lower() == "y") or ch in (ord("y"), ord("Y"))
+                if is_yes:
                     try:
                         with FileLock(config.LOCK_FILE):
                             report = purge_chats_from_all_storage([confirm_delete_id], return_report=True)
@@ -1180,20 +1218,20 @@ def run_fuzzy_tui(sessions=None, fallback_fn=None):
                 continue
 
             status_msg = ""
-            if ch in ("\x1b", "\x03"):
+            if ch in ("\x1b", "\x03", 27, 3):
                 return None
-            if ch == "\t":
+            if ch in ("\t", 9):
                 return "__CLASSIC_MENU__"
-            if ch in ("\n", "\r") or ch == curses.KEY_ENTER:
+            if ch in ("\n", "\r", 10, 13) or ch == curses.KEY_ENTER:
                 return filtered[selected]["id"] if filtered else None
-            if ch == curses.KEY_DC or ch == "\x04":
+            if ch == curses.KEY_DC or ch in ("\x04", 4):
                 if filtered:
                     confirm_delete_id = filtered[selected]["id"]
             elif ch == curses.KEY_UP:
                 selected = max(0, selected - 1)
             elif ch == curses.KEY_DOWN:
                 selected = min(max(0, len(filtered) - 1), selected + 1)
-            elif ch in ("\x08", "\x7f", curses.KEY_BACKSPACE):
+            elif ch in ("\x08", "\x7f", 8, 127, curses.KEY_BACKSPACE):
                 query = query[:-1]
                 selected = 0
                 scroll_offset = 0
@@ -1201,10 +1239,19 @@ def run_fuzzy_tui(sessions=None, fallback_fn=None):
                 query += ch
                 selected = 0
                 scroll_offset = 0
+            elif isinstance(ch, int) and 32 <= ch <= 126:
+                query += chr(ch)
+                selected = 0
+                scroll_offset = 0
 
     initial_status = ""
     while True:
-        chosen_id = curses.wrapper(lambda stdscr: _loop(stdscr, initial_status))
+        try:
+            chosen_id = curses.wrapper(lambda stdscr: _loop(stdscr, initial_status))
+        except (curses.error, OSError):
+            if fallback_fn is not None:
+                return fallback_fn()
+            return run_tui()
         initial_status = ""
         if chosen_id == "__CLASSIC_MENU__":
             if fallback_fn is not None:

@@ -2,6 +2,11 @@
 # ach 1-Line Remote Installer (POSIX sh)
 set -e
 
+if ! command -v python3 >/dev/null 2>&1; then
+    echo "Error: python3 is required to install and run ach (Python >= 3.8)." >&2
+    exit 1
+fi
+
 PRIMARY_REPO="https://github.com/AshraArc/ach-cli.git"
 INSTALL_BASE="$HOME/.local/share/ach"
 BIN_DIR="$HOME/.local/bin"
@@ -77,7 +82,7 @@ python3 "$INSTALL_BASE/ach.py" skill install >/dev/null 2>&1 || true
 
 case ":$PATH:" in
     *":$BIN_DIR:"*) ;;
-    *) echo "Warning: $BIN_DIR is not in your PATH. Add 'export PATH=\"$BIN_DIR:\$PATH\"' to your shell profile." ;;
+    *) echo "Warning: $BIN_DIR is not in your PATH. Add 'export PATH=\"$BIN_DIR:\$PATH\"' to ~/.zshrc or ~/.bashrc." ;;
 esac
 
 echo "[OK] Installed ${CMD_PREFIX}, ${CMD_PREFIX}-h, ${CMD_PREFIX}-m to $BIN_DIR"

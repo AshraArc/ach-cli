@@ -720,6 +720,79 @@ class TestV310Stabilization(unittest.TestCase):
         with open(repo_skill, "r", encoding="utf-8") as f:
             self.assertEqual(skills.SKILL_MD_CONTENT.strip(), f.read().strip())
 
+    def test_sync_adapters_all_and_seeded_demo_parsing(self):
+        import importlib.util
+        from ach import lifecycle
+
+        demo_root = os.path.join(self.tmpdir.name, "demo_seed")
+        seed_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "scripts", "seed_demo_data.py"))
+        spec = importlib.util.spec_from_file_location("seed_demo_data", seed_path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        mod.seed_demo(demo_root)
+
+        env_vars = {
+            "AGY_BRAIN_DIR": os.path.join(demo_root, "env", "agy"),
+            "CLAUDE_CONFIG_DIR": os.path.join(demo_root, "env", "claude"),
+            "CODEX_HOME": os.path.join(demo_root, "env", "codex"),
+            "GEMINI_CLI_HOME": os.path.join(demo_root, "env", "gemini"),
+        }
+        profile = {"id": "default", "root_paths": [os.path.join(demo_root, "repos", "payments-api")]}
+
+        with patch.dict(os.environ, env_vars):
+            res = lifecycle.sync_adapters(cli_filter="all", db_path=self.db_path, profile=profile)
+            self.assertEqual(res["synced"], 5)
+            self.assertEqual(res["errors"], [])
+
+        rows = db.read_sessions(db_path=self.db_path)
+        self.assertEqual(len(rows), 5)
+        for r in rows:
+            self.assertTrue(r["title"] and r["title"] != "Untitled Chat", f"Empty title for {r}")
+            self.assertEqual(r["msgs"], 2, f"Expected 2 turns for {r}")
+
+    def test_sync_antigravity_summaries_respects_agy_brain_dir(self):
+        from ach import sync as ach_sync
+
+        iso_brain = os.path.join(self.tmpdir.name, "iso_agy", "brain")
+        os.makedirs(iso_brain, exist_ok=True)
+        with patch.dict(os.environ, {"AGY_BRAIN_DIR": iso_brain}):
+            synced = ach_sync.sync_antigravity_summaries_db()
+            self.assertEqual(synced, 0)
+
+    def test_undo_last_move_from_empty_prev_workspace(self):
+        ws_dst = os.path.join(self.tmpdir.name, "ws_dst")
+        os.makedirs(ws_dst, exist_ok=True)
+        db.init_db(db_path=self.db_path)
+        db.write_session(
+            {"id": "empty-ws-1", "cli_id": "antigravity", "workspace": "", "title": "Empty WS", "mtime": 100.0, "msgs": 1},
+            db_path=self.db_path,
+        )
+        ops.transplant_conversations(["empty-ws-1"], ws_dst)
+        rep = ops.undo_last_move()
+        self.assertEqual(rep["undone"], 1)
+        by_id = {r["id"]: r for r in db.read_sessions(db_path=self.db_path)}
+        self.assertEqual(by_id["empty-ws-1"]["workspace"], "")
+
+    def test_fuzzy_tui_curses_error_falls_back_cleanly(self):
+        import types
+        from ach import tui
+
+        class _FakeCursesError(Exception):
+            pass
+
+        fake_curses = types.SimpleNamespace(
+            error=_FakeCursesError,
+            curs_set=lambda _v: (_ for _ in ()).throw(_FakeCursesError("curs_set failed")),
+            wrapper=lambda _fn: (_ for _ in ()).throw(_FakeCursesError("wrapper failed")),
+        )
+        fallback_called = []
+        with patch("ach.tui.should_use_fuzzy_tui", return_value=True), patch.dict(
+            sys.modules, {"curses": fake_curses}
+        ):
+            res = tui.run_fuzzy_tui(sessions=[], fallback_fn=lambda: fallback_called.append(True) or "fallback_ok")
+        self.assertEqual(res, "fallback_ok")
+        self.assertEqual(fallback_called, [True])
+
 
 if __name__ == "__main__":
     unittest.main()

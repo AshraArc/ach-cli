@@ -149,7 +149,12 @@ def detect_antigravity_root():
         if os.path.isdir(cand):
             return os.path.abspath(cand)
 
-    for p in [os.path.expanduser("~/.bashrc"), os.path.expanduser("~/.profile")]:
+    for p in [
+        os.path.expanduser("~/.zshrc"),
+        os.path.expanduser("~/.zprofile"),
+        os.path.expanduser("~/.bashrc"),
+        os.path.expanduser("~/.profile"),
+    ]:
         if os.path.isfile(p):
             try:
                 with open(p, "r", encoding="utf-8", errors="ignore") as f:

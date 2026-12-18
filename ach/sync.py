@@ -63,11 +63,17 @@ def extract_transcript_full_content(cid):
 
 def sync_antigravity_summaries_db(conn=None):
     """Direct integration with Antigravity's conversation_summaries.db."""
-    home = os.path.expanduser("~")
-    cand_paths = [
-        os.path.join(home, ".gemini", "antigravity-cli", "conversation_summaries.db"),
-        os.path.join(home, ".config", "antigravity-cli", "conversation_summaries.db"),
-    ]
+    agy_brain_env = os.environ.get("AGY_BRAIN_DIR", "").strip()
+    if agy_brain_env:
+        cand_paths = [
+            os.path.join(os.path.dirname(os.path.abspath(os.path.expanduser(agy_brain_env))), "conversation_summaries.db"),
+        ]
+    else:
+        home = os.path.expanduser("~")
+        cand_paths = [
+            os.path.join(home, ".gemini", "antigravity-cli", "conversation_summaries.db"),
+            os.path.join(home, ".config", "antigravity-cli", "conversation_summaries.db"),
+        ]
     agy_db_path = None
     for p in cand_paths:
         if os.path.isfile(p):

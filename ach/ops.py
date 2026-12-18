@@ -710,6 +710,7 @@ def undo_last_move():
     warnings = []
     undone = 0
     by_dest = {}
+    empty_ws_cids = []
     group_restores = []
 
     for r in rows:
@@ -724,6 +725,8 @@ def undo_last_move():
                 by_dest.setdefault(prev_ws, []).append(cid)
             else:
                 warnings.append(f"Previous folder no longer exists for '{cid}': {prev_ws}")
+        else:
+            empty_ws_cids.append(cid)
 
     for dest, dest_cids in by_dest.items():
         try:
@@ -737,6 +740,10 @@ def undo_last_move():
         try:
             with conn:
                 conn.execute("BEGIN IMMEDIATE;")
+                for cid in empty_ws_cids:
+                    conn.execute("UPDATE sessions SET workspace = '' WHERE conversation_id = ?;", (cid,))
+                    conn.execute("UPDATE sessions_fts SET workspace = '' WHERE conversation_id = ?;", (cid,))
+                    undone += 1
                 for cid, prev_grp in group_restores:
                     conn.execute("UPDATE sessions SET group_name = ? WHERE conversation_id = ?;", (prev_grp, cid))
                     conn.execute("UPDATE sessions_fts SET group_name = ? WHERE conversation_id = ?;", (prev_grp, cid))
