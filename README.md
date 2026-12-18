@@ -7,7 +7,7 @@
 [![Engine](https://img.shields.io/badge/search-SQLite%20FTS5-orange.svg)](#architecture--security)
 [![Deps](https://img.shields.io/badge/required%20deps-0-brightgreen.svg)](#installation)
 
-<!-- ![Ach! Demo](docs/demo.gif) -->
+![ach Demo](docs/demo.gif)
 
 ---
 
