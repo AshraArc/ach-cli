@@ -7,7 +7,9 @@
 [![Engine](https://img.shields.io/badge/search-SQLite%20FTS5-orange.svg)](#architecture--security)
 [![Deps](https://img.shields.io/badge/required%20deps-0-brightgreen.svg)](#installation)
 
-![ach Demo](docs/demo.gif)
+*Interactive CLI & Fuzzy TUI Demo:*
+
+![ach interactive CLI & TUI demo](docs/demo.gif)
 
 ---
 
@@ -59,6 +61,14 @@ ach mcp config claude-code    # Print copy-paste MCP server config snippet
 ach sync --cli all            # Manually re-sync all 5 adapters
 ach doctor --json             # Environment, SQLite WAL/FTS5, and adapter diagnostics
 ```
+
+---
+
+## Agent Automation (MCP & Skills)
+
+Give Claude Code, Codex, Gemini CLI, and Antigravity safe, secret-redacted recall over your past sessions via `ach skill install` and the single-profile local MCP server (`ach mcp`):
+
+![ach agent MCP & skills demo](docs/agent-demo.gif)
 
 ---
 
